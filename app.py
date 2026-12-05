@@ -5002,7 +5002,8 @@ def create_app():
                 for sd in staff_list_data:
                     staff_out.append({"id": sd["id"], "name": sd["name"],
                                       "department": sd.get("department") or "",
-                                      "job_category": sd.get("job_category") or ""})
+                                      "job_category": sd.get("job_category") or "",
+                                      "count_as_care": bool(sd.get("count_as_care"))})
                 for d in dates:
                     ds = d.isoformat()
                     for sd in staff_list_data:

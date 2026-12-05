@@ -1903,7 +1903,8 @@ def _mark_requests_changed(staff_id, year, month):
 
 
 # ログイン不要でアクセスできるエンドポイント
-_PUBLIC_ENDPOINTS = {"login", "static"}
+# kiroku_day_shifts はアロハハウスアプリの合言葉で読む（読み取り専用・ログイン不要）2026-12
+_PUBLIC_ENDPOINTS = {"login", "static", "api_kiroku_day_shifts"}
 
 # 駐車場割り当て（依頼文24）で「出勤」とみなさない assignment
 _PARKING_OFF_TOKENS = {"", "off", "cook_off"}
@@ -4936,6 +4937,121 @@ def create_app():
                 },
             }
         )
+
+    # ===== アロハハウスアプリへの「職員の1日の予定（時間軸）」用の読み取り口 =====
+    #   ユーザー依頼 2026-12-05:「シフトスケジュールとアロハハウスアプリをよみこんで
+    #   アロハハウスアプリ予定のところから職員予定もだせたらいい」。
+    #   アロハハウスアプリの画面から直接読むので、ログインの代わりに設定の
+    #   「アロハハウスアプリの合言葉」（kiroku_gas_token）が合うときだけ返す。
+    #   読み取りだけで、シフトには何も書かない。
+    _KIROKU_ALLOWED_ORIGINS = {"https://hinarisa5699-wq.github.io"}
+    # 時刻が文字に入っていない勤務の既定の時間
+    _DEFAULT_TIMES = {
+        "day_pattern3": ("8:30", "12:30"), "day_am": ("8:30", "12:30"),
+        "day_pm": ("13:30", "17:30"),
+        "visit_am": ("8:30", "12:30"), "visit_pm": ("13:30", "17:30"),
+        "day_p3_visit_pm": ("8:30", "17:30"), "day_am_visit_pm": ("8:30", "17:30"),
+        "visit_am_day_p4": ("8:30", "17:30"), "visit_am_day_pm": ("8:30", "17:30"),
+    }
+    _RANGE_RE = re.compile(r"(\d{1,2})(?::(\d{2}))?\s*[-〜~～]\s*(\d{1,2})(?::(\d{2}))?")
+
+    def _text_range(text):
+        m = _RANGE_RE.search(text or "")
+        if not m:
+            return "", ""
+        h1, m1, h2, m2 = int(m.group(1)), int(m.group(2) or 0), int(m.group(3)), int(m.group(4) or 0)
+        if not (0 <= h1 <= 24 and 0 <= h2 <= 24 and (h2, m2) > (h1, m1)):
+            return "", ""
+        return "{}:{:02d}".format(h1, m1), "{}:{:02d}".format(h2, m2)
+
+    def _kiroku_cors(resp):
+        origin = request.headers.get("Origin", "")
+        if origin in _KIROKU_ALLOWED_ORIGINS:
+            resp.headers["Access-Control-Allow-Origin"] = origin
+            resp.headers["Vary"] = "Origin"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.route("/api/kiroku/day-shifts/<int:year>/<int:month>", methods=["GET"])
+    def api_kiroku_day_shifts(year, month):
+        import hmac
+        import export as _ex
+        st = ShiftSettings.query.first()
+        want = (getattr(st, "kiroku_gas_token", "") or "").strip() if st else ""
+        got = (request.args.get("token") or "").strip()
+        if not want or not got or not hmac.compare_digest(want.encode(), got.encode()):
+            return _kiroku_cors(jsonify({"ok": False, "error": "合言葉が違います"})), 403
+        if not (1 <= month <= 12 and 2000 <= year <= 2100):
+            return _kiroku_cors(jsonify({"ok": False, "error": "年月が正しくありません"})), 400
+        first_day = date(year, month, 1)
+        last_day = date(year, month, calendar.monthrange(year, month)[1])
+        head = (GeneratedShift.query.filter(
+            GeneratedShift.date >= first_day, GeneratedShift.date <= last_day)
+            .order_by(GeneratedShift.id.desc()).first())
+        conf = ShiftConfirmation.query.filter_by(year=year, month=month).first()
+        days = {}
+        staff_out = []
+        if head is not None:
+            payload = _build_export_payload(head.generation_id)
+            if payload:
+                shifts_data, _w, staff_list_data, _y, _m, _oc, cook_labels = payload
+                _ex._register_cook_labels(cook_labels)
+                dates, amap, _sm, _pd, desk_map, break_map, bath_map, _meal = _ex._build_daily_data(
+                    shifts_data, staff_list_data, year, month)
+                raw = {(x["date"], x["staff_id"]): x for x in shifts_data}
+                for sd in staff_list_data:
+                    staff_out.append({"id": sd["id"], "name": sd["name"],
+                                      "department": sd.get("department") or "",
+                                      "job_category": sd.get("job_category") or ""})
+                for d in dates:
+                    ds = d.isoformat()
+                    for sd in staff_list_data:
+                        sid = sd["id"]
+                        is_cook = (sd.get("department") == "cooking")
+                        if is_cook:
+                            code = amap.get(ds, {}).get(sid, "")
+                            text = _ex.ASSIGNMENT_LABELS.get(code, "")
+                        else:
+                            code, text = _ex._care_cell_text(ds, sid, amap, bath_map, desk_map, break_map)
+                        if not code or code in ("off", "cook_off", "exec_off"):
+                            if _ex._is_day_off_request(ds, sid):
+                                days.setdefault(ds, []).append({"staff_id": sid, "off": "希望休"})
+                            continue
+                        start, end = _text_range(text)
+                        if not start and code in _DEFAULT_TIMES:
+                            start, end = _DEFAULT_TIMES[code]
+                        r = raw.get((ds, sid)) or {}
+                        days.setdefault(ds, []).append({
+                            "staff_id": sid, "code": code, "text": text,
+                            "label": (text.split("\n")[0] if text else ""),
+                            "start": start, "end": end,
+                            "break_start": r.get("break_start") or "",
+                            "visit_slot": r.get("visit_slot") or "",
+                            "group": "cooking" if is_cook else "care",
+                        })
+        # 手入力の予定（アロハハウスアプリから取り込んだ訪問は向こうにあるので外す）
+        plans = {}
+        known = {s["id"] for s in staff_out}
+        for r in StaffPlan.query.filter(StaffPlan.date >= first_day, StaffPlan.date <= last_day).order_by(
+                StaffPlan.date, StaffPlan.display_order, StaffPlan.id).all():
+            if (r.source or "") == "kiroku":
+                continue
+            if r.staff_id not in known:
+                _stf = db.session.get(Staff, r.staff_id)
+                if _stf is None:
+                    continue
+                known.add(r.staff_id)
+                staff_out.append({"id": r.staff_id, "name": _stf.name,
+                                  "department": _stf.staff_group or "",
+                                  "job_category": getattr(_stf, "job_category", "") or ""})
+            plans.setdefault(r.date.isoformat(), []).append({
+                "staff_id": r.staff_id, "start": r.start_time or "", "end": r.end_time or "",
+                "title": r.title or ""})
+        return _kiroku_cors(jsonify({
+            "ok": True, "year": year, "month": month,
+            "confirmed": bool(conf), "staff": staff_out, "days": days, "plans": plans,
+            "fetched_at": _now_jst().strftime("%Y-%m-%d %H:%M"),
+        }))
 
     @app.route("/api/shift-fix/<int:year>/<int:month>", methods=["GET"])
     def api_shift_fix_get(year, month):

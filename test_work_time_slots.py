@@ -341,11 +341,21 @@ def test_break_can_be_set_on_work_time_cell_and_is_kept(tmp_path, monkeypatch):
     row = [s for s in data["shifts"] if s["date"] == d2 and s["staff_id"] == staff_id][0]
     assert row["break_start"] == "11:30"
 
-    # 固定パターン（day_pattern1）のセルには入れられない
+    # 2026-12-06 依頼で介護の全パターンに休憩を手で入れられるようにした（day_pattern1 も可）
     d1 = "%d-%02d-01" % (YEAR, MONTH)
+    client.post("/api/shift/cells", json={"year": YEAR, "month": MONTH, "changes": [
+        {"date": d1, "staff_id": staff_id, "assignment": "early"}]})
+    data = client.get("/api/shifts/%d/%d" % (YEAR, MONTH)).get_json()
+    row = [s for s in data["shifts"] if s["date"] == d1 and s["staff_id"] == staff_id][0]
+    assert row["break_start"] == "11:30"   # 手で入れたマスにも休憩が入る（早番は一番の11:30）
+    client.post("/api/shift/cells", json={"year": YEAR, "month": MONTH, "changes": [
+        {"date": d1, "staff_id": staff_id, "assignment": "day_pattern1"}]})
     res = client.post("/api/shift/cells", json={"year": YEAR, "month": MONTH, "changes": [
-        {"date": d1, "staff_id": staff_id, "break_start": "11:30"}]})
-    assert res.get_json()["applied"] == 0
+        {"date": d1, "staff_id": staff_id, "break_start": "13:30"}]})
+    assert res.get_json()["applied"] == 1
+    data = client.get("/api/shifts/%d/%d" % (YEAR, MONTH)).get_json()
+    row = [s for s in data["shifts"] if s["date"] == d1 and s["staff_id"] == staff_id][0]
+    assert row["break_start"] == "13:30"
 
     # "" で外せる
     client.post("/api/shift/cells", json={"year": YEAR, "month": MONTH, "changes": [

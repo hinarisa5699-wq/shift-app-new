@@ -479,6 +479,30 @@ def _normalize_staff_group(value: str) -> str:
 PLAN_ONLY_CATEGORIES = ("executive", "office")
 
 
+def _is_cook_assignment(code) -> bool:
+    """調理のシフトか（休憩の手入力・自動の対象外）。"""
+    code = str(code or "")
+    return code.startswith("cooking") or code in COOK_ASSIGNMENTS
+
+
+# 介護のパターンごとのふつうの休憩開始（手で直したマスに入れる。2026-12-06 依頼）
+#   早番は一番に休憩（11:30）。半日・訪問だけ・看護短時間・勤務時間の札は休憩なし。
+_DEFAULT_CARE_BREAK = {
+    "early": "11:30",
+    "late": "12:30",
+    "day_pattern1": "12:30",
+    "day_pattern2": "12:30",
+    "day_p3_visit_pm": "12:30",
+    "visit_am_day_p4": "12:30",
+    "visit_full": "12:30",
+}
+
+
+def _default_break_for(code):
+    """手で入れたシフトの休憩開始の初期値（並べ直しの前）。無いパターンは None。"""
+    return _DEFAULT_CARE_BREAK.get(str(code or ""))
+
+
 def _is_plan_only_staff(st) -> bool:
     """役員・事務（勤務シフトを自動で入れない職員）か。"""
     return (getattr(st, "job_category", "") or "") in PLAN_ONLY_CATEGORIES
@@ -5430,9 +5454,10 @@ def create_app():
             row = by_key.get((sid, d))
 
             # 休憩の時刻だけの変更（2026-11-24 依頼: ステーションの人がデイの中で休む日を表に出す）
-            #   勤務時間の札（wt_）の人だけ。"" で休憩を外す。
+            #   2026-12-06 依頼で介護の全員に広げた（手で直したマスにも休憩を入れる）。
+            #   調理は対象外。"" で休憩を外す。
             if "break_start" in ch and "assignment" not in ch:
-                if row is None or not str(row.assignment or "").startswith("wt_"):
+                if row is None or not row.assignment or _is_cook_assignment(row.assignment):
                     continue
                 _b = str(ch.get("break_start") or "").strip()
                 if _b and not re.fullmatch(r"\d{1,2}:\d{2}", _b):
@@ -5493,7 +5518,7 @@ def create_app():
             if row is None:
                 row = GeneratedShift(
                     generation_id=generation_id, date=d, staff_id=sid, assignment=code,
-                    visit_slot=slot,
+                    visit_slot=slot, break_start=_default_break_for(code),
                 )
                 db.session.add(row)
                 by_key[(sid, d)] = row
@@ -5502,9 +5527,11 @@ def create_app():
                     continue
                 row.assignment = code
                 row.visit_slot = slot
-                # 手動変更時は自動で付いた役割・休憩をいったん外す（実態と食い違わせない）
+                # 手動変更時は自動で付いた役割をいったん外す（実態と食い違わせない）。
+                #   休憩は空にせず、そのパターンのふつうの時刻を入れ直す（2026-12-06 依頼
+                #   「手で直したマスにも休憩が入るように」）。並べ直しはこのあと月全体で行う。
                 row.bath_role = None
-                row.break_start = None
+                row.break_start = _default_break_for(code)
                 row.counselor_desk_slots = None
                 row.meal_assist = None
             applied += 1

@@ -119,3 +119,52 @@ def plans_for_staff(rows, staff_name):
         })
     out.sort(key=lambda x: (x["date"], x["start_time"] or "99:99", x["title"]))
     return out
+
+
+def _minutes(value):
+    t = _time(value)
+    if not t:
+        return None
+    h, m = t.split(":")
+    return int(h) * 60 + int(m)
+
+
+def is_house_care_visit(row):
+    """訪問介護（ヘルパー）の訪問の行か。訪問看護・デイ・受診などは除く。"""
+    kinds = " ".join(str(row.get(k) or "") for k in ("種別", "出所", "内容"))
+    if "看" in kinds:
+        return False
+    return ("訪介" in kinds) or ("訪問介護" in kinds) or ("ヘルパー" in kinds)
+
+
+def house_care_visits(rows):
+    """予定シートの行から、ハウスの訪問介護を取り出す（シフトの自動作成で使う）。
+
+    2026-12-06 ユーザー依頼「訪問は毎回担当が決まっていないとだめ」。
+    戻り値: [{"date": date, "start": 分, "end": 分, "label": "8:00 木藤様"}]（日付・時刻順、重複なし）
+    """
+    import datetime as _dt
+    out = []
+    seen = set()
+    for r in rows or []:
+        if not is_house_care_visit(r):
+            continue
+        d = str(r.get("日付") or "")[:10]
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", d):
+            continue
+        st, en = _minutes(r.get("開始")), _minutes(r.get("終了"))
+        if st is None or en is None or en <= st:
+            continue
+        who = " ".join(str(r.get("氏名") or "").split())
+        key = (d, st, en, who)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({
+            "date": _dt.date.fromisoformat(d),
+            "start": st,
+            "end": en,
+            "label": "{}様".format(who) if who else "訪問",
+        })
+    out.sort(key=lambda v: (v["date"], v["start"], v["label"]))
+    return out

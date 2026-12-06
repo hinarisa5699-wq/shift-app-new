@@ -4624,6 +4624,30 @@ def create_app():
             ).all()
             locked_shifts = [r.to_dict() for r in fixed_rows]
 
+        # ハウスの訪問（アロハハウスアプリ経由のカイポケ予定）を読み、
+        #   自動作成で全部の訪問に間に合う担当が付くように組む（2026-12-06 ユーザー依頼）。
+        house_visit_warnings = []
+        settings_dict["house_visits"] = []
+        _kr_url, _kr_token = _kiroku_connection()
+        if _kr_url:
+            try:
+                _kr_rows = kiroku.fetch_month_schedules(
+                    _kr_url, _kr_token, "%04d-%02d" % (year, month), timeout=20)
+                settings_dict["house_visits"] = kiroku.house_care_visits(_kr_rows)
+            except kiroku.KirokuError as e:
+                house_visit_warnings.append({
+                    "date": date(year, month, 1).isoformat(),
+                    "warning_type": "house_visit_unavailable",
+                    "message": "ハウスの訪問の予定が読めなかったため、訪問の担当は見ずに作りました: "
+                               + str(e),
+                })
+        if _kr_url and not settings_dict["house_visits"] and not house_visit_warnings:
+            house_visit_warnings.append({
+                "date": date(year, month, 1).isoformat(),
+                "warning_type": "house_visit_unavailable",
+                "message": "この月のハウスの訪問の予定がまだありません（訪問の担当は見ずに作りました）。",
+            })
+
         # ソルバー実行（ケアと調理を独立して解く）
         try:
             shifts_data, warnings_data = generate_shift(
@@ -4634,6 +4658,33 @@ def create_app():
         except Exception as e:
             app.logger.error("シフト生成中にエラーが発生しました", exc_info=True)
             return jsonify({"error": "シフト生成中にエラーが発生しました。設定や職員データを確認してください。"}), 500
+        warnings_data = list(warnings_data) + house_visit_warnings
+
+        # 試しに作るだけ（保存しない）。今の表を消さずに自動作成の結果を確かめる（2026-12-06）
+        if data.get("dry_run"):
+            _names = {st.id: st.name for st in staffs}
+            _visits = settings_dict.get("house_visits") or []
+            return jsonify({
+                "dry_run": True,
+                "shifts": [
+                    {"date": it["date"] if isinstance(it["date"], str)
+                     else it["date"].isoformat(),
+                     "staff_id": it["staff_id"], "staff_name": _names.get(it["staff_id"], ""),
+                     "assignment": it["assignment"], "break_start": it.get("break_start")}
+                    for it in shifts_data if it.get("assignment") not in (None, "", "off")
+                ],
+                "warnings": [
+                    {"date": w["date"] if isinstance(w["date"], str) else w["date"].isoformat(),
+                     "warning_type": w.get("warning_type"), "message": w.get("message")}
+                    for w in warnings_data
+                ],
+                "house_visits": [
+                    {"date": v["date"].isoformat(), "start": v["start"], "end": v["end"],
+                     "label": v.get("label", ""),
+                     "staff_name": _names.get(v.get("assigned_staff_id"), "")}
+                    for v in _visits
+                ],
+            })
 
         # 生成 ID を付与
         generation_id = str(uuid.uuid4())

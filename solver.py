@@ -701,6 +701,11 @@ def generate_shift(
         locked_shifts=locked_care_shifts,
     )
     care_warnings.extend(role_warnings)
+    # 休憩が自分の訪問の時間にかからないようにずらす（2026-12-06）
+    care_warnings.extend(
+        _move_breaks_off_house_visits(
+            care_shifts, settings.get("house_visits") or [],
+            names={st["id"]: st.get("name", "") for st in care_staff}))
 
     # --- 調理ソルバー ---
     cook_shifts, cook_warnings = _solve_cooking_with_fallback(
@@ -1777,6 +1782,182 @@ def _validate_onsite_staffing(shifts_data, all_dates, min_required, nurse_pt_sta
 # ===========================================================================
 # 介護職員ソルバー（フォールバック付き）
 # ===========================================================================
+
+# ===========================================================================
+# ハウスの訪問（カイポケ予定）を、その日の出勤者で全部回せるようにする
+#   ユーザー依頼 2026-12-06:
+#   「訪問とかもちゃんと人が決まってなきゃダメ」「デイサービスに必ずホールに2人」
+#   「早番遅番も訪問の時間が間に合えば、訪問の人としてやれるように」
+#   「水越さんの訪問と木藤さんの訪問（朝8:00・8:20）は早番じゃないと間に合わない」
+# ===========================================================================
+# 訪問に出ている間はホールにいない。パターンごとにホールにいる時間（分）。
+_FLOOR_WINDOWS = {
+    "day_pattern1": [(510, 1050)],
+    "day_pattern2": [(540, 960)],
+    "day_pattern3": [(510, 750)],
+    "day_pattern4": [(810, 1050)],
+    "day_pattern5": [(750, 990)],
+    "day_p3_visit_pm": [(510, 750)],    # 午前デイ→午後訪問
+    "visit_am_day_p4": [(810, 1050)],   # 午前訪問→午後デイ
+    "early": [(450, 990)],
+    "late": [(570, 1110)],
+}
+# 訪問に行ける時間（分）。早番・遅番は時間が間に合えば訪問に出てよい。
+_HOUSE_VISIT_WINDOWS = {
+    "visit_am": [(510, 750)],
+    "visit_pm": [(720, 1050)],
+    "visit_full": [(510, 1050)],
+    "visit_am_day_p4": [(510, 750)],
+    "day_p3_visit_pm": [(720, 1050)],
+    "early": [(450, 990)],
+    "late": [(570, 1110)],
+}
+# デイのホールの最低人数（休憩中の1人は休憩の割り当てで別に守る）
+_HALL_MIN = 2
+_HALL_FROM, _HALL_TO, _HALL_STEP = 9 * 60, 16 * 60, 10
+# この時刻より前に始まる訪問（朝の木藤さん8:00・水越さん8:20）は早番だけ
+_EARLY_ONLY_BEFORE = 8 * 60 + 30
+
+
+def _in_windows(windows, start, end):
+    return any(a <= start and end <= b for a, b in windows)
+
+
+
+def _move_breaks_off_house_visits(care_shifts, house_visits, names=None):
+    """訪問の担当になった人の休憩が訪問の時間に重なるとき、重ならない時刻へずらす。
+
+    休憩は A=11:30 / B=12:30 / C=13:30 のどれか（13:30まで）。同じ時刻に休むのは2人まで。
+    ずらせないときは警告を返す（勝手に休憩を消さない）。
+    """
+    warnings = []
+    by_key = {}
+    for v in house_visits:
+        sid = v.get("assigned_staff_id")
+        if sid is None:
+            continue
+        by_key.setdefault((v["date"].strftime("%Y-%m-%d"), sid), []).append(
+            (v["start"], v["end"]))
+    if not by_key:
+        return warnings
+    by_day = {}
+    for it in care_shifts:
+        by_day.setdefault(it["date"], []).append(it)
+
+    def overlaps(b, spans):
+        if not b:
+            return False
+        st = _to_minutes(b)
+        return any(st < e and s < st + 60 for s, e in spans)
+
+    for d_str, items in by_day.items():
+        for it in items:
+            spans = by_key.get((d_str, it["staff_id"]))
+            if not spans or not overlaps(it.get("break_start"), spans):
+                continue
+            rng = ASSIGNMENT_TIME_RANGES.get(it["assignment"], (0, 24 * 60))
+            order = (["11:30", "12:30", "13:30"] if it["assignment"] == "early"
+                     else ["12:30", "13:30", "11:30"])
+            moved = False
+            for cand in order:
+                cs = _to_minutes(cand)
+                if cs < rng[0] or cs + 60 > rng[1] or overlaps(cand, spans):
+                    continue
+                at_once = sum(1 for o in items if o is not it and o.get("break_start")
+                              and abs(_to_minutes(o["break_start"]) - cs) < 60)
+                if at_once >= _BREAK_MAX_AT_ONCE:
+                    continue
+                it["break_start"] = cand
+                moved = True
+                break
+            if not moved:
+                warnings.append({
+                    "date": d_str,
+                    "warning_type": "break_overlaps_visit",
+                    "message": "{}さんの休憩が訪問の時間と重なっています。手で直してください".format(
+                        (names or {}).get(it["staff_id"], "")),
+                })
+    return warnings
+
+def _add_house_visit_terms(model, x, staff_ids, staff_by_id, all_dates,
+                           house_visits, skip_day_indices, nurse_pt_ids,
+                           no_hall_day_indices=()):
+    """訪問の担当とホールの人数の変数・制約を足す。
+
+    house_visits: [{"date": date, "start": 分, "end": 分, "label": str}]
+    戻り値: (miss, hall_short, y)
+      miss: {visit_index: BoolVar}  担当が決まらなかった訪問
+      hall_short: {(d_idx, 分): IntVar}  ホールの不足人数
+      y: {(visit_index, staff_id, assignment): BoolVar}  訪問の担当
+    """
+    idx_of = {dt: i for i, dt in enumerate(all_dates)}
+    miss, hall_short, y = {}, {}, {}
+    by_day = {}
+    for vi, v in enumerate(house_visits or []):
+        d = idx_of.get(v.get("date"))
+        if d is None or d in skip_day_indices:
+            continue
+        st, en = int(v["start"]), int(v["end"])
+        if en <= st:
+            continue
+        by_day.setdefault(d, []).append((vi, st, en))
+        terms = []
+        for s in staff_ids:
+            info = staff_by_id[s]
+            for a, wins in _HOUSE_VISIT_WINDOWS.items():
+                if (s, d, a) not in x or not _in_windows(wins, st, en):
+                    continue
+                if st < _EARLY_ONLY_BEFORE:
+                    # 朝の訪問は早番の人だけ（訪問OKでない人でも早番なら行く）
+                    if a != "early":
+                        continue
+                elif not info.get("can_visit"):
+                    continue
+                var = model.new_bool_var(f"hv_v{vi}_s{s}_{a}")
+                model.add_implication(var, x[s, d, a])
+                y[vi, s, a] = var
+                terms.append(var)
+        m = model.new_bool_var(f"hv_miss_v{vi}")
+        model.add(sum(terms) + m == 1)
+        miss[vi] = m
+
+    for d, items in by_day.items():
+        # 同じ人が同じ時間に2か所へは行けない
+        for s in staff_ids:
+            for i in range(len(items)):
+                for j in range(i + 1, len(items)):
+                    vi, s1, e1 = items[i]
+                    vj, s2, e2 = items[j]
+                    if s1 < e2 and s2 < e1:
+                        a_vars = [y[k] for k in y if k[0] == vi and k[1] == s]
+                        b_vars = [y[k] for k in y if k[0] == vj and k[1] == s]
+                        if a_vars and b_vars:
+                            model.add(sum(a_vars) + sum(b_vars) <= 1)
+
+    # デイのホールは訪問に出ている人を除いて2人（訪問の予定を読めた月だけ見る）
+    if not house_visits:
+        return miss, hall_short, y
+    floor_staff = [s for s in staff_ids if s not in nurse_pt_ids]
+    for d, dt in enumerate(all_dates):
+        if d in skip_day_indices or d in no_hall_day_indices:
+            continue
+        visits = by_day.get(d, [])
+        for t in range(_HALL_FROM, _HALL_TO, _HALL_STEP):
+            present = []
+            for s in floor_staff:
+                for a, wins in _FLOOR_WINDOWS.items():
+                    if (s, d, a) in x and any(lo <= t < hi for lo, hi in wins):
+                        present.append(x[s, d, a])
+            out = [y[vi, s, a] for (vi, st, en) in visits if st <= t < en
+                   for s in floor_staff for a in _FLOOR_WINDOWS
+                   if (vi, s, a) in y
+                   and any(lo <= t < hi for lo, hi in _FLOOR_WINDOWS[a])]
+            short = model.new_int_var(0, _HALL_MIN, f"hall_short_d{d}_{t}")
+            model.add(sum(present) - sum(out) + short >= _HALL_MIN)
+            hall_short[d, t] = short
+    return miss, hall_short, y
+
+
 def _solve_care_with_fallback(
     year, month, all_dates, care_staff, day_off_requests, settings,
     allowed_patterns=None, locked_assignments=None,
@@ -2043,6 +2224,7 @@ def _solve_care_with_fallback(
         nurse_early_late_mode=nurse_early_late_mode,
         visit_fairness_mode=visit_fairness_mode,
         visit_fairness_max=visit_fairness_max,
+        house_visits=settings.get("house_visits") or [],
         late_consecutive_mode=late_consecutive_mode,
         late_fairness_mode=late_fairness_mode,
         early_consecutive_mode=early_consecutive_mode,
@@ -2093,6 +2275,7 @@ def _solve_care_with_fallback(
         nurse_early_late_mode=nurse_early_late_mode,
         visit_fairness_mode=visit_fairness_mode,
         visit_fairness_max=visit_fairness_max,
+        house_visits=settings.get("house_visits") or [],
         late_consecutive_mode=late_consecutive_mode,
         late_fairness_mode=late_fairness_mode,
         early_consecutive_mode=early_consecutive_mode,
@@ -2144,6 +2327,7 @@ def _solve_care_with_fallback(
         nurse_early_late_mode=nurse_early_late_mode,
         visit_fairness_mode=visit_fairness_mode,
         visit_fairness_max=visit_fairness_max,
+        house_visits=settings.get("house_visits") or [],
         late_consecutive_mode=late_consecutive_mode,
         late_fairness_mode=late_fairness_mode,
         early_consecutive_mode=early_consecutive_mode,
@@ -2205,6 +2389,7 @@ def _solve_care_with_fallback(
         nurse_early_late_mode=nurse_early_late_mode,
         visit_fairness_mode=visit_fairness_mode,
         visit_fairness_max=visit_fairness_max,
+        house_visits=settings.get("house_visits") or [],
         late_consecutive_mode=late_consecutive_mode,
         late_fairness_mode=late_fairness_mode,
         early_consecutive_mode=early_consecutive_mode,
@@ -2290,6 +2475,7 @@ def _solve_care(
     use_slack: bool = False,
     locked_assignments: dict = None,
     nurse_hard: bool = True,
+    house_visits: list = None,
 ):
     """
     介護職員の CP-SAT モデルを構築し解を求める。
@@ -3756,6 +3942,21 @@ def _solve_care(
         x[s, d_idx, "visit_full"] for s in staff_ids for d_idx in range(num_days)
     ) * _fallback_unit
 
+    # ハウスの訪問（カイポケ予定）の担当とホール2人（2026-12-06 ユーザー依頼）。
+    #   日曜・日曜扱いの日（通し1人の日）と休業日は対象外。デイが無い日はホールを見ない。
+    _hv_skip = set(closed_day_indices) | {
+        d_idx for d_idx, dt in enumerate(all_dates)
+        if dt.weekday() == 6 or dt in (sunday_like_set or ())
+    }
+    hv_miss, hv_hall_short, hv_y = _add_house_visit_terms(
+        model, x, staff_ids, staff_by_id, all_dates, house_visits or [],
+        _hv_skip, nurse_pt_ids, no_hall_day_indices=set(no_service_day_indices),
+    )
+    _hv_unit = (num_days + 1) * max(1, len(staff_ids)) * 50
+    house_visit_penalty = (
+        sum(hv_miss.values()) * _hv_unit * 20 if hv_miss else 0
+    ) + (sum(hv_hall_short.values()) * _hv_unit if hv_hall_short else 0)
+
     if use_slack:
         # 早番/遅番の未配置スラックは別枠（other_slack には含めない）。
         #   依頼: 「早番・遅番の配置は絶対」。他のどの不足よりも優先して必ず埋める。
@@ -3842,6 +4043,13 @@ def _solve_care(
             sum(no_ds_over_heavy_terms) * (visit_slack_weight // 2)
             if no_ds_over_heavy_terms else 0
         )
+        # 公休は守る（2026-12-06 ユーザー依頼「公休は守って」）。
+        #   早番・遅番・訪問枠の次に重く、ハウスの訪問の担当・ホールの人数・一般の不足より重い。
+        if public_holiday_penalties:
+            public_holiday_penalty = (
+                sum(public_holiday_penalties) * max(public_holiday_weight,
+                                                    visit_slack_weight // 2)
+            )
         model.minimize(
             no_ds_over_penalty
             + early_late_slack_penalty
@@ -3861,6 +4069,7 @@ def _solve_care(
             + public_holiday_penalty
             + backup_penalty
             + fallback_visit_penalty
+            + house_visit_penalty
         )
     else:
         # スラック無しの段階でも応援は最後に回す（ハード制約は必ず満たされる）
@@ -3880,6 +4089,7 @@ def _solve_care(
             + public_holiday_penalty
             + backup_penalty
             + fallback_visit_penalty
+            + house_visit_penalty
         )
 
     # ==================================================================
@@ -4215,6 +4425,38 @@ def _solve_care(
                 "warning_type": "public_holiday_unmet",
                 "message": msg,
             })
+
+    # ------------------------------------------------------------------
+    # ハウスの訪問の担当・ホールの人数（2026-12-06）
+    # ------------------------------------------------------------------
+    _hv_list = house_visits or []
+    for vi, m in hv_miss.items():
+        if solver.value(m):
+            v = _hv_list[vi]
+            warnings_data.append({
+                "date": v["date"].strftime("%Y-%m-%d"),
+                "warning_type": "house_visit_uncovered",
+                "message": "訪問の担当がいません: {}:{:02d} {}".format(
+                    v["start"] // 60, v["start"] % 60, v.get("label", "")).strip(),
+            })
+    _short_by_day = {}
+    for (d_idx, t), var in hv_hall_short.items():
+        if solver.value(var):
+            _short_by_day.setdefault(d_idx, []).append(t)
+    for d_idx, ts in sorted(_short_by_day.items()):
+        ts.sort()
+        warnings_data.append({
+            "date": all_dates[d_idx].strftime("%Y-%m-%d"),
+            "warning_type": "hall_short",
+            "message": "ホールが2人より少ない時間があります（訪問に出ている人を除く）: "
+                       "{}:{:02d}〜{}:{:02d}".format(ts[0] // 60, ts[0] % 60,
+                                                    (ts[-1] + _HALL_STEP) // 60,
+                                                    (ts[-1] + _HALL_STEP) % 60),
+        })
+    # 訪問の担当（誰がどの訪問へ行くか）を呼び出し側に渡す
+    for (vi, s, a), var in hv_y.items():
+        if solver.value(var):
+            _hv_list[vi]["assigned_staff_id"] = s
 
     return shifts_data, warnings_data
 

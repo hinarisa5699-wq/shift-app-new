@@ -2665,10 +2665,17 @@ def _solve_care(
     # ==================================================================
     # 制約: 訪問非営業日（営業曜日外＋祝日）は訪問系アサインメント不可
     # ==================================================================
+    #   ハウスの訪問（カイポケ予定）がある日は、営業曜日外でも訪問の役に入れてよい
+    #   （2026-12-06: 水・土もハウスの訪問がある。訪問の人を作れないと早番・遅番が
+    #     抜けてホールが空く）。訪問の枠の人数（min_visit）は今までどおり営業曜日だけ。
+    _house_visit_days = {
+        d_idx for d_idx, dt in enumerate(all_dates)
+        if any(v.get("date") == dt for v in (house_visits or []))
+    }
     for d_idx, dt in enumerate(all_dates):
         if d_idx in closed_day_indices:
             continue
-        if not _is_visit_day(d_idx):
+        if not _is_visit_day(d_idx) and d_idx not in _house_visit_days:
             for s in staff_ids:
                 for a in VISIT_ASSIGNMENTS:
                     model.add(x[s, d_idx, a] == 0)

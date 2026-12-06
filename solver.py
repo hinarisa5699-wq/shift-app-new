@@ -3792,6 +3792,14 @@ def _solve_care(
         for s_id in backup_ids for d_idx in range(num_days)
     ]
     backup_penalty = 0        # 重みは目的関数の直前で決める
+    # 応援（ステーションの人・カイテク）は早番・遅番に入れない（2026-12-06 ユーザー依頼
+    #   「ヘルパーステーションの人たちは早番と遅番はできません」「カイテクはデイのヘルプだけ」）
+    for s_id in backup_ids:
+        if s_id in locked_staff_ids:
+            continue
+        for d_idx in range(num_days):
+            model.add(x[s_id, d_idx, "early"] == 0)
+            model.add(x[s_id, d_idx, "late"] == 0)
 
     # ==================================================================
     # 依頼文41-(2): 訪問回数（日数）の平等化
@@ -4034,6 +4042,9 @@ def _solve_care(
         # 応援職員のペナルティ: ほかのソフト条件より重く、人員確保のスラックよりは軽い。
         #   → どうしても人が足りない日だけ入る（ユーザー依頼 2026-08）。
         _backup_weight = max(1, slack_weight // 2)
+        # 公休を重くしたので、応援はそれより重くする（公休を守るために応援を呼ばない）
+        if public_holiday_penalties:
+            _backup_weight = max(_backup_weight, visit_slack_weight // 2 + 1)
         backup_penalty = (
             sum(backup_work_terms) * _backup_weight if backup_work_terms else 0
         )

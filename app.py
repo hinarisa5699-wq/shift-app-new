@@ -479,6 +479,55 @@ def _normalize_staff_group(value: str) -> str:
 PLAN_ONLY_CATEGORIES = ("executive", "office")
 
 
+def _apply_sunday_through_shift(shifts_data, settings_dict, staffs):
+    """日曜・日曜扱いの日（年末年始など）の介護1人を「通し」の勤務時間にする。
+
+    ユーザー依頼 2026-12-06「早番遅番入れない日は、日曜日通しになります　例外で年末年始」。
+    勤務時間マスタに 7:30〜18:30 の札（通し）があるときだけ置き換える。休憩は 12:00 から1時間
+    （その時間に本人の訪問があるときは付けない）。
+    """
+    slot = None
+    for sl in _care_time_slots():
+        if (sl.start_time or "") in ("07:30", "7:30") and (sl.end_time or "") == "18:30" \
+                and not (getattr(sl, "start_time2", "") or ""):
+            slot = sl
+            break
+    if slot is None:
+        return
+    code = "wt_%d" % slot.id
+    care_ids = {st.id for st in staffs if st.staff_group != "cooking"}
+    sunday_like = set()
+    for v in settings_dict.get("sunday_like_dates") or []:
+        try:
+            sunday_like.add(v if isinstance(v, date) else date.fromisoformat(str(v)[:10]))
+        except ValueError:
+            pass
+    visits_by = {}
+    for v in settings_dict.get("house_visits") or []:
+        if v.get("assigned_staff_id") is not None:
+            visits_by.setdefault((v["date"], v["assigned_staff_id"]), []).append(
+                (v["start"], v["end"]))
+    by_day = {}
+    for it in shifts_data:
+        if it.get("staff_id") not in care_ids or it.get("assignment") in (None, "", "off"):
+            continue
+        d = it["date"] if isinstance(it["date"], date) else date.fromisoformat(str(it["date"]))
+        if d.weekday() == 6 or d in sunday_like:
+            by_day.setdefault(d, []).append(it)
+    for d, items in by_day.items():
+        workers = [it for it in items
+                   if it["assignment"] in ("visit_full", "early", "late", "day_pattern1",
+                                           "visit_am_day_p4", "day_p3_visit_pm")]
+        if len(workers) != 1:
+            continue
+        it = workers[0]
+        it["assignment"] = code
+        spans = visits_by.get((d, it["staff_id"]), [])
+        it["break_start"] = None if any(s < 780 and 720 < e for s, e in spans) else "12:00"
+        for k in ("bath_role", "meal_assist", "counselor_desk_slots"):
+            it[k] = None
+
+
 def _is_cook_assignment(code) -> bool:
     """調理のシフトか（休憩の手入力・自動の対象外）。"""
     code = str(code or "")
@@ -4659,6 +4708,7 @@ def create_app():
             app.logger.error("シフト生成中にエラーが発生しました", exc_info=True)
             return jsonify({"error": "シフト生成中にエラーが発生しました。設定や職員データを確認してください。"}), 500
         warnings_data = list(warnings_data) + house_visit_warnings
+        _apply_sunday_through_shift(shifts_data, settings_dict, staffs)
 
         # 試しに作るだけ（保存しない）。今の表を消さずに自動作成の結果を確かめる（2026-12-06）
         if data.get("dry_run"):

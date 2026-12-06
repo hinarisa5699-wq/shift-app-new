@@ -2225,6 +2225,9 @@ def _solve_care_with_fallback(
         visit_fairness_mode=visit_fairness_mode,
         visit_fairness_max=visit_fairness_max,
         house_visits=settings.get("house_visits") or [],
+        public_holiday_strict=bool(settings.get("public_holiday_strict", True)),
+        hall_weight_mult=int(settings.get("hall_weight_mult", 1) or 1),
+        hint_assignments=settings.get("hint_assignments") or {},
         late_consecutive_mode=late_consecutive_mode,
         late_fairness_mode=late_fairness_mode,
         early_consecutive_mode=early_consecutive_mode,
@@ -2276,6 +2279,9 @@ def _solve_care_with_fallback(
         visit_fairness_mode=visit_fairness_mode,
         visit_fairness_max=visit_fairness_max,
         house_visits=settings.get("house_visits") or [],
+        public_holiday_strict=bool(settings.get("public_holiday_strict", True)),
+        hall_weight_mult=int(settings.get("hall_weight_mult", 1) or 1),
+        hint_assignments=settings.get("hint_assignments") or {},
         late_consecutive_mode=late_consecutive_mode,
         late_fairness_mode=late_fairness_mode,
         early_consecutive_mode=early_consecutive_mode,
@@ -2328,6 +2334,9 @@ def _solve_care_with_fallback(
         visit_fairness_mode=visit_fairness_mode,
         visit_fairness_max=visit_fairness_max,
         house_visits=settings.get("house_visits") or [],
+        public_holiday_strict=bool(settings.get("public_holiday_strict", True)),
+        hall_weight_mult=int(settings.get("hall_weight_mult", 1) or 1),
+        hint_assignments=settings.get("hint_assignments") or {},
         late_consecutive_mode=late_consecutive_mode,
         late_fairness_mode=late_fairness_mode,
         early_consecutive_mode=early_consecutive_mode,
@@ -2390,6 +2399,9 @@ def _solve_care_with_fallback(
         visit_fairness_mode=visit_fairness_mode,
         visit_fairness_max=visit_fairness_max,
         house_visits=settings.get("house_visits") or [],
+        public_holiday_strict=bool(settings.get("public_holiday_strict", True)),
+        hall_weight_mult=int(settings.get("hall_weight_mult", 1) or 1),
+        hint_assignments=settings.get("hint_assignments") or {},
         late_consecutive_mode=late_consecutive_mode,
         late_fairness_mode=late_fairness_mode,
         early_consecutive_mode=early_consecutive_mode,
@@ -2476,6 +2488,9 @@ def _solve_care(
     locked_assignments: dict = None,
     nurse_hard: bool = True,
     house_visits: list = None,
+    public_holiday_strict: bool = True,
+    hall_weight_mult: int = 1,
+    hint_assignments: dict = None,
 ):
     """
     介護職員の CP-SAT モデルを構築し解を求める。
@@ -3963,7 +3978,7 @@ def _solve_care(
     _hv_unit = (num_days + 1) * max(1, len(staff_ids)) * 50
     house_visit_penalty = (
         sum(hv_miss.values()) * _hv_unit * 20 if hv_miss else 0
-    ) + (sum(hv_hall_short.values()) * _hv_unit if hv_hall_short else 0)
+    ) + (sum(hv_hall_short.values()) * _hv_unit * hall_weight_mult if hv_hall_short else 0)
 
     if use_slack:
         # 早番/遅番の未配置スラックは別枠（other_slack には含めない）。
@@ -4043,7 +4058,7 @@ def _solve_care(
         #   → どうしても人が足りない日だけ入る（ユーザー依頼 2026-08）。
         _backup_weight = max(1, slack_weight // 2)
         # 公休を重くしたので、応援はそれより重くする（公休を守るために応援を呼ばない）
-        if public_holiday_penalties:
+        if public_holiday_penalties and public_holiday_strict:
             _backup_weight = max(_backup_weight, visit_slack_weight // 2 + 1)
         backup_penalty = (
             sum(backup_work_terms) * _backup_weight if backup_work_terms else 0
@@ -4056,7 +4071,7 @@ def _solve_care(
         )
         # 公休は守る（2026-12-06 ユーザー依頼「公休は守って」）。
         #   早番・遅番・訪問枠の次に重く、ハウスの訪問の担当・ホールの人数・一般の不足より重い。
-        if public_holiday_penalties:
+        if public_holiday_penalties and public_holiday_strict:
             public_holiday_penalty = (
                 sum(public_holiday_penalties) * max(public_holiday_weight,
                                                     visit_slack_weight // 2)
@@ -4106,6 +4121,20 @@ def _solve_care(
     # ==================================================================
     # ソルバー実行
     # ==================================================================
+    # 今の表（手で直した内容）を出発点にして探す（2026-12-06）。
+    #   よい組み合わせを手で作ったあとに自動作成しても、そこから崩れにくくする。
+    if hint_assignments:
+        for s_id in staff_ids:
+            day_map = hint_assignments.get(s_id) or hint_assignments.get(str(s_id))
+            if not day_map:
+                continue
+            for d_idx, dt in enumerate(all_dates):
+                want = day_map.get(dt.isoformat(), "off")
+                if want not in CARE_ASSIGNMENTS:
+                    continue
+                for a in CARE_ASSIGNMENTS:
+                    model.add_hint(x[s_id, d_idx, a], 1 if a == want else 0)
+
     solver = cp_model.CpSolver()
     # 依頼文30: 本番(Render)の弱いCPU＋gunicornタイムアウトでワーカーが落ちないよう、
     # 探索時間を短縮（45→25秒）。num_workers=8 で並列探索し短時間でも解の質を確保。

@@ -4673,6 +4673,22 @@ def create_app():
             ).all()
             locked_shifts = [r.to_dict() for r in fixed_rows]
 
+        # 今の表を出発点にする（手で直した内容から崩れにくくする）
+        _hint = {}
+        for _r in GeneratedShift.query.filter(
+                GeneratedShift.date >= date(year, month, 1),
+                GeneratedShift.date <= date(year, month, calendar.monthrange(year, month)[1])).all():
+            _hint.setdefault(_r.staff_id, {})[_r.date.isoformat()] = _r.assignment
+        if data.get("dry_run") and data.get("no_hint"):
+            _hint = {}
+        settings_dict["hint_assignments"] = _hint
+
+        # 試しに作るときだけ、条件の重みを変えて比べられる（保存はしない）
+        if data.get("dry_run") and isinstance(data.get("settings_override"), dict):
+            for _k in ("public_holiday_strict", "hall_weight_mult"):
+                if _k in data["settings_override"]:
+                    settings_dict[_k] = data["settings_override"][_k]
+
         # ハウスの訪問（アロハハウスアプリ経由のカイポケ予定）を読み、
         #   自動作成で全部の訪問に間に合う担当が付くように組む（2026-12-06 ユーザー依頼）。
         house_visit_warnings = []

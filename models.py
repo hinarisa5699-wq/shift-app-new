@@ -107,6 +107,8 @@ class Staff(db.Model):
     # （ユーザー依頼 2026-08: 「前垣茜はオンコールのみ当番」）。
     public_holiday_count = db.Column(db.Integer, default=0, nullable=False)
     # 月の公休日数（=勤務以外の日数の目標。0=指定なし＝制約なし）。ソフトで==Nを目指す。
+    max_hours_per_week = db.Column(db.Integer, default=0, nullable=False)
+    # 週の上限時間（休憩を除いた働く時間。0=指定なし）。2026-12-06 依頼「郡さんは週20時間以内」。
     google_ics_url = db.Column(db.String(500), default="", nullable=False)
     # Googleカレンダーの限定公開URL（iCal形式）。空＝連携なし。
     #   ユーザー依頼 2026-08:「前垣茜のみGoogleカレンダー連動して」。
@@ -199,6 +201,7 @@ class Staff(db.Model):
             "oncall_when_off_ok": self.oncall_when_off_ok or False,
             "required_days": self.required_days or "",
             "public_holiday_count": self.public_holiday_count or 0,
+            "max_hours_per_week": getattr(self, "max_hours_per_week", 0) or 0,
             "job_category": self.job_category or "caregiver",
             "count_as_care": bool(getattr(self, "count_as_care", False)),
             "role": self.role or "",

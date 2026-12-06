@@ -1812,6 +1812,12 @@ _HOUSE_VISIT_WINDOWS = {
     "early": [(450, 990)],
     "late": [(570, 1110)],
 }
+# パターンごとの働く時間（分・休憩を除く）。6時間をこえる勤務は休憩1時間を引く。
+_WORK_MINUTES = {
+    a: (e - st - 60 if e - st > 360 else e - st)
+    for a, (st, e) in ASSIGNMENT_TIME_RANGES.items()
+}
+
 # デイのホールの最低人数（休憩中の1人は休憩の割り当てで別に守る）
 _HALL_MIN = 2
 _HALL_FROM, _HALL_TO, _HALL_STEP = 9 * 60, 16 * 60, 10
@@ -1996,6 +2002,7 @@ def _solve_care_with_fallback(
             "can_visit": s.get("can_visit", False),
             "max_consecutive_days": s.get("max_consecutive_days", 5),
             "max_days_per_week": s.get("max_days_per_week", 5),
+            "max_hours_per_week": int(s.get("max_hours_per_week", 0) or 0),
             "available_days": raw_avail,
             "available_time_slots": s.get("available_time_slots", "full_day"),
             "fixed_days_off": raw_fixed,
@@ -3982,9 +3989,31 @@ def _solve_care(
         model, x, staff_ids, staff_by_id, all_dates, house_visits or [],
         _hv_skip, nurse_pt_ids, no_hall_day_indices=set(no_service_day_indices),
     )
+    # 週の上限時間（休憩を除く。0=指定なし）— 2026-12-06 依頼「郡さんは週20時間以内」
+    weekly_hour_over = {}
+    for s_id in free_staff_ids:
+        limit_h = int(staff_by_id[s_id].get("max_hours_per_week", 0) or 0)
+        if limit_h <= 0:
+            continue
+        for w_idx, week_indices in enumerate(_get_week_ranges(all_dates)):
+            terms = []
+            for d_idx in week_indices:
+                for a, mins in _WORK_MINUTES.items():
+                    if (s_id, d_idx, a) in x:
+                        terms.append(x[s_id, d_idx, a] * mins)
+            if not terms:
+                continue
+            over = model.new_int_var(0, 7 * 24 * 60, f"wk_hours_over_s{s_id}_w{w_idx}")
+            model.add(sum(terms) - limit_h * 60 <= over)
+            weekly_hour_over[s_id, w_idx] = (over, limit_h, week_indices)
+
     _hv_unit = (num_days + 1) * max(1, len(staff_ids)) * 50
     house_visit_penalty = (
         sum(hv_miss.values()) * _hv_unit * 20 if hv_miss else 0
+    ) + (
+        # 1時間こえるごとに訪問の担当なし1件と同じくらい重く（分単位なので÷60）
+        sum(v[0] for v in weekly_hour_over.values()) * (_hv_unit * 20 // 60 + 1)
+        if weekly_hour_over else 0
     ) + (sum(hv_hall_short.values()) * _hv_unit * hall_weight_mult if hv_hall_short else 0)
 
     if use_slack:
@@ -4500,6 +4529,17 @@ def _solve_care(
                                                     (ts[-1] + _HALL_STEP) // 60,
                                                     (ts[-1] + _HALL_STEP) % 60),
         })
+    for (s_id, w_idx), (over, limit_h, week_indices) in weekly_hour_over.items():
+        mins = solver.value(over)
+        if mins > 0:
+            warnings_data.append({
+                "date": all_dates[week_indices[0]].strftime("%Y-%m-%d"),
+                "warning_type": "weekly_hours_over",
+                "message": "{}さん: {}/{}からの週が{}時間をこえています（{}時間{}分）".format(
+                    staff_by_id[s_id].get("name", ""),
+                    all_dates[week_indices[0]].month, all_dates[week_indices[0]].day,
+                    limit_h, (limit_h * 60 + mins) // 60, (limit_h * 60 + mins) % 60),
+            })
     # 訪問の担当（誰がどの訪問へ行くか）を呼び出し側に渡す
     for (vi, s, a), var in hv_y.items():
         if solver.value(var):
@@ -4647,6 +4687,7 @@ def _solve_cooking_with_fallback(
             "employment_type": s.get("employment_type", "常勤"),
             "max_consecutive_days": s.get("max_consecutive_days", 5),
             "max_days_per_week": s.get("max_days_per_week", 5),
+            "max_hours_per_week": int(s.get("max_hours_per_week", 0) or 0),
             "available_days": raw_avail,
             "fixed_days_off": raw_fixed,
             "weekend_constraint": s.get("weekend_constraint", ""),

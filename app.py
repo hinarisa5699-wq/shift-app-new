@@ -1043,6 +1043,8 @@ def _run_migrations(app):
         cursor.execute("ALTER TABLE staff ADD COLUMN on_leave BOOLEAN NOT NULL DEFAULT 0")
     if "public_holiday_count" not in columns:
         cursor.execute("ALTER TABLE staff ADD COLUMN public_holiday_count INTEGER NOT NULL DEFAULT 0")
+    if "max_hours_per_week" not in columns:
+        cursor.execute("ALTER TABLE staff ADD COLUMN max_hours_per_week INTEGER NOT NULL DEFAULT 0")
     if "retired" not in columns:
         # 退職（在籍していない）。履歴は残したまま対象外にする
         cursor.execute("ALTER TABLE staff ADD COLUMN retired BOOLEAN NOT NULL DEFAULT 0")
@@ -2778,6 +2780,7 @@ def create_app():
             backup_only="backup_only" in request.form,
             oncall_when_off_ok="oncall_when_off_ok" in request.form if is_care else False,
             public_holiday_count=max(0, safe_int(request.form.get("public_holiday_count"), 0)),
+            max_hours_per_week=min(60, max(0, safe_int(request.form.get("max_hours_per_week"), 0))),
             # Googleカレンダー連携（URLを入れた職員だけが取り込み対象）
             google_ics_url=_normalize_google_ics_url(
                 request.form.get("google_ics_url", "")
@@ -2921,6 +2924,9 @@ def create_app():
             else:
                 staff.login_id = _lid
         staff.public_holiday_count = max(0, safe_int(request.form.get("public_holiday_count"), 0))
+        if "max_hours_per_week" in request.form:
+            staff.max_hours_per_week = min(60, max(0, safe_int(
+                request.form.get("max_hours_per_week"), 0)))
         # 駐車場（依頼文24）— 車通勤は care/cooking どちらも対象
         staff.car_commute = "car_commute" in request.form
         staff.parking_slot = (request.form.get("parking_slot", "") or "").strip()
@@ -4397,6 +4403,7 @@ def create_app():
                     if getattr(s, "first_work_date", None) else None
                 ),
                 "public_holiday_count": _effective_public_holidays(s),
+                "max_hours_per_week": int(getattr(s, "max_hours_per_week", 0) or 0),
                 # 休み希望・固定休・休業日で必ず休みになる日数（公休目標の下限）
                 "public_holiday_min_off": _min_off_days(s),
                 # 公休日数のズレを警告するか（パート等の自動算出は目安なので出さない）

@@ -106,3 +106,23 @@ def test_house_care_visits_from_kiroku_rows():
     out = kiroku.house_care_visits(rows)
     assert [(v["start"], v["end"], v["label"]) for v in out] == [
         (480, 500, "木藤 慧様"), (510, 550, "安藝健治様")]
+
+
+def test_weekly_hour_limit_is_kept():
+    """週の上限時間（休憩を除く）をこえないように組む（2026-12-06 依頼「郡さんは週20時間以内」）。"""
+    care = [_staff(i, True) for i in range(1, 6)] + [_staff(i, False) for i in range(6, 12)]
+    limited = care[-1]
+    limited["max_hours_per_week"] = 20
+    limited["min_days_per_week"] = 3   # 週3日入れたがる人でも20時間に収める
+    shifts, warnings = generate_shift(YEAR, MONTH, care, [], [], _settings([]))
+    from solver import _WORK_MINUTES
+    per_week = {}
+    for it in shifts:
+        if it["staff_id"] != limited["id"] or it["assignment"] in ("off", ""):
+            continue
+        d = datetime.date.fromisoformat(it["date"])
+        wk = d.isocalendar()[1]
+        per_week[wk] = per_week.get(wk, 0) + _WORK_MINUTES.get(it["assignment"], 0)
+    assert per_week, "出勤が無い"
+    assert max(per_week.values()) <= 20 * 60, per_week
+    assert not [w for w in warnings if w["warning_type"] == "weekly_hours_over"]

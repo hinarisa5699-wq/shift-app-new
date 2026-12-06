@@ -4679,7 +4679,8 @@ def create_app():
                 GeneratedShift.date >= date(year, month, 1),
                 GeneratedShift.date <= date(year, month, calendar.monthrange(year, month)[1])).all():
             _hint.setdefault(_r.staff_id, {})[_r.date.isoformat()] = _r.assignment
-        if data.get("dry_run") and data.get("no_hint"):
+        # 実データで試すと出発点を付けないほうが良い組み合わせになったため、既定は付けない
+        if not data.get("use_hint"):
             _hint = {}
         settings_dict["hint_assignments"] = _hint
 

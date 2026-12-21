@@ -1657,7 +1657,7 @@ function exportShift(format) {
         alert('エクスポートするシフトデータがありません。先にシフトを生成してください。');
         return;
     }
-    window.location.href = `/api/export/${currentGenerationId}/${format}`;
+    window.location.href = `/api/export/${currentGenerationId}/${format}?t=${Date.now()}`;
 }
 
 // PDF出力（4種: group=care|cooking, half=first|second）
@@ -1666,7 +1666,7 @@ function exportPdf(group, half) {
         alert('エクスポートするシフトデータがありません。先にシフトを生成してください。');
         return;
     }
-    window.location.href = `/api/export/${currentGenerationId}/pdf?group=${group}&half=${half}`;
+    window.location.href = `/api/export/${currentGenerationId}/pdf?group=${group}&half=${half}&t=${Date.now()}`;
 }
 
 // 個別PDF: 職員選択プルダウンを在籍職員で埋める
@@ -1695,7 +1695,7 @@ function exportPdfIndividualAll() {
         alert('エクスポートするシフトデータがありません。先にシフトを生成してください。');
         return;
     }
-    window.location.href = `/api/export/${currentGenerationId}/pdf-individual`;
+    window.location.href = `/api/export/${currentGenerationId}/pdf-individual?t=${Date.now()}`;
 }
 
 // 個別PDF: 選択した職員1名だけを出力
@@ -1710,7 +1710,7 @@ function exportPdfIndividualOne() {
         alert('職員を選択してください。');
         return;
     }
-    window.location.href = `/api/export/${currentGenerationId}/pdf-individual?staff_id=${sid}`;
+    window.location.href = `/api/export/${currentGenerationId}/pdf-individual?staff_id=${sid}&t=${Date.now()}`;
 }
 
 // Excel出力（4分割: group=care|cooking, half=first|second）
@@ -1719,7 +1719,7 @@ function exportExcelSplit(group, half) {
         alert('エクスポートするシフトデータがありません。先にシフトを生成してください。');
         return;
     }
-    window.location.href = `/api/export/${currentGenerationId}/excel?group=${group}&half=${half}`;
+    window.location.href = `/api/export/${currentGenerationId}/excel?group=${group}&half=${half}&t=${Date.now()}`;
 }
 
 // 依頼文23-B: 手直しExcelをアップロードしてPDF化（保存データは変更しない）

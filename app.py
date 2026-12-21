@@ -557,6 +557,103 @@ def _is_plan_only_staff(st) -> bool:
     return (getattr(st, "job_category", "") or "") in PLAN_ONLY_CATEGORIES
 
 
+_WD_JP = "月火水木金土日"
+
+
+def _month_generation_id(rows):
+    """その月のシフト行から、画面・印刷・手直しで共通に使う生成IDを決める。
+
+    同じ月に生成IDの違う行が混ざることがある（再作成で残した固定・役員の行など）。
+    いちばん新しく作られた行（id が最大）の生成IDにそろえる。行が無ければ None。
+    """
+    rows = [r for r in (rows or []) if r is not None]
+    if not rows:
+        return None
+    return max(rows, key=lambda r: r.id or 0).generation_id
+
+
+def _request_conflict_warnings(year, month, shift_rows, staffs):
+    """希望休の日・出られない曜日に勤務が入っていないかを調べて警告にする。
+
+    ユーザー指摘 2026-12-21:「希望休や勤務曜日が反映されていない」
+    （例: 手倉森さんの勤務曜日 月火金土、俣野さんの 1/1〜1/3 休み希望）。
+    自動作成は守るが、作成後に入れた希望休・手で直したマス・「固定」の職員は
+    チェックされず、ずれても気づけなかった。画面と印刷の両方に出す。
+
+    shift_rows: GeneratedShift の行（その月の全部）
+    staffs:     その月に在籍している職員（休職・退職済みは呼び出し側で除く）
+    戻り値: [{"date", "warning_type", "message"}, ...]
+    """
+    first_day = date(year, month, 1)
+    last_day = date(year, month, calendar.monthrange(year, month)[1])
+    staff_by_id = {st.id: st for st in staffs if not _is_plan_only_staff(st)}
+    if not staff_by_id:
+        return []
+
+    dayoff = {
+        (r.staff_id, r.date)
+        for r in DayOffRequest.query.filter(
+            DayOffRequest.date >= first_day, DayOffRequest.date <= last_day
+        ).all()
+    }
+    workable = {}
+    for w in StaffWorkableDate.query.filter(
+        StaffWorkableDate.date >= first_day, StaffWorkableDate.date <= last_day
+    ).all():
+        workable.setdefault(w.staff_id, set()).add(w.date)
+
+    def _wd_set(raw):
+        return {int(x) for x in (raw or "").split(",") if x.strip().isdigit()}
+
+    out = []
+    for r in sorted(shift_rows, key=lambda x: (x.date, x.staff_id)):
+        st = staff_by_id.get(r.staff_id)
+        if st is None:
+            continue
+        code = (r.assignment or "").strip()
+        if code in ("", "off", "cook_off", EXEC_OFF_CODE) or code.startswith(EXEC_PLAN_PREFIX):
+            continue
+        dt = r.date
+        label = f"{dt.month}/{dt.day}({_WD_JP[dt.weekday()]})"
+        mode = (getattr(st, "workable_dates_mode", "only") or "only")
+        reg = workable.get(st.id, set())
+        forced = reg if mode == "extra" else set()
+        whitelist = reg if mode == "only" else set()
+
+        if (st.id, dt) in dayoff and dt not in forced:
+            out.append({
+                "date": dt.isoformat(),
+                "warning_type": "day_off_request_worked",
+                "message": f"希望休の日に勤務が入っています: {st.name} {label}",
+            })
+            continue
+        if dt in forced:
+            continue
+        if whitelist:
+            if dt not in whitelist:
+                out.append({
+                    "date": dt.isoformat(),
+                    "warning_type": "workable_date_violated",
+                    "message": f"「出勤できる日」以外の日に勤務が入っています: {st.name} {label}",
+                })
+            # 出勤できる日として本人が登録した日は、曜日の設定より優先して見る
+            continue
+        required = _wd_set(getattr(st, "required_days", ""))
+        if dt.weekday() in required:
+            continue
+        avail = _wd_set(st.available_days)
+        fixed = _wd_set(st.fixed_days_off)
+        if (avail and dt.weekday() not in avail) or dt.weekday() in fixed:
+            days_txt = "".join(_WD_JP[i] for i in sorted(avail - fixed)) or "なし"
+            out.append({
+                "date": dt.isoformat(),
+                "warning_type": "unavailable_weekday_worked",
+                "message": (f"出られない曜日に勤務が入っています: {st.name} {label}"
+                            f"（勤務できる曜日: {days_txt}）"),
+            })
+    return out
+
+
 # 役員のセルに入れる「休み」。自動作成では勤務を入れないので、
 #   休みだけをこのコードで記録する（ユーザー依頼 2026-08）。
 EXEC_OFF_CODE = "exec_off"
@@ -2374,6 +2471,11 @@ def create_app():
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-XSS-Protection"] = "1; mode=block"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        # 印刷用ファイルとシフトのデータは、ブラウザや中継（Cloudflare Worker）に
+        #   保存させない。保存されると直したあとでも古い内容が出ることがある（2026-12-21）。
+        if request.path.startswith(("/api/export/", "/api/shifts/")):
+            response.headers["Cache-Control"] = "no-store, max-age=0"
+            response.headers["Pragma"] = "no-cache"
         return response
 
     # W-8: シフト生成の排他制御
@@ -4915,10 +5017,13 @@ def create_app():
             .all()
         )
 
-        generation_id = shifts[0].generation_id if shifts else None
+        generation_id = _month_generation_id(shifts)
 
         # 職員一覧（department情報付き）。休職中はカレンダー表示・印刷の対象外。
         all_staff = _active_staff_for_month(year, month)
+
+        # 希望休の日・出られない曜日の勤務（作成後の希望休・手直し・固定の職員も対象）
+        conflict_warnings = _request_conflict_warnings(year, month, shifts, all_staff)
 
         # ⑧ 祝日リスト
         holidays = {}
@@ -4997,7 +5102,7 @@ def create_app():
                 "month": month,
                 "generation_id": generation_id,
                 "shifts": [s.to_dict() for s in shifts],
-                "warnings": [w.to_dict() for w in warnings],
+                "warnings": [w.to_dict() for w in warnings] + conflict_warnings,
                 "holidays": holidays,
                 "oncall": oncall_map,
                 "day_off_requests": dayoff_map,
@@ -5555,7 +5660,7 @@ def create_app():
         ).all()
         if not existing:
             return jsonify({"error": "この月のシフトがありません。先に生成してください。"}), 400
-        generation_id = existing[0].generation_id
+        generation_id = _month_generation_id(existing)
         by_key = {(r.staff_id, r.date): r for r in existing}
 
         valid_codes = set(CARE_ASSIGNMENTS) | set(COOK_ASSIGNMENTS) | {
@@ -5809,9 +5914,23 @@ def create_app():
         戻り値: (shifts_data, warnings_data, staff_list_data, year, month, oncall_map)
         該当シフトが無ければ None。
         """
-        shifts = GeneratedShift.query.filter_by(generation_id=generation_id).all()
-        if not shifts:
+        # 生成IDは「どの月か」を知るためだけに使い、中身は画面と同じく
+        #   その月のシフトを全部読む（2026-12-21 不具合:「画面は直っているのに印刷が古い」）。
+        #   再作成で残した固定・役員の行や、手で足したマスは生成IDが違うことがあり、
+        #   生成IDで絞ると印刷から抜け落ちていた。
+        head = GeneratedShift.query.filter_by(generation_id=generation_id).first()
+        if head is None:
             return None
+        _gy, _gm = head.date.year, head.date.month
+        _g_first = date(_gy, _gm, 1)
+        _g_last = date(_gy, _gm, calendar.monthrange(_gy, _gm)[1])
+        shifts = (
+            GeneratedShift.query.filter(
+                GeneratedShift.date >= _g_first, GeneratedShift.date <= _g_last,
+            )
+            .order_by(GeneratedShift.date, GeneratedShift.staff_id)
+            .all()
+        )
 
         # 曜日行の「デイ／訪問」注記を設定画面の営業曜日に合わせる（画面カレンダーと同じ）
         _st = ShiftSettings.query.first()
@@ -5835,11 +5954,14 @@ def create_app():
             ),
         )
 
-        warnings = ShiftWarning.query.filter_by(generation_id=generation_id).all()
-
-        first_date = shifts[0].date
-        year = first_date.year
-        month = first_date.month
+        year, month = _gy, _gm
+        warnings = (
+            ShiftWarning.query.filter(
+                ShiftWarning.date >= _g_first, ShiftWarning.date <= _g_last,
+            )
+            .order_by(ShiftWarning.date)
+            .all()
+        )
 
         # 休職中・（その月より前に）退職した職員は印刷一覧に載せない。
         staffs = _active_staff_for_month(year, month)
@@ -5860,7 +5982,9 @@ def create_app():
 
         # 駐車場（依頼文24）: (date, staff_id) → ラベル。各シフト項目に付与して
         #   Excel/PDF のセルに表示できるようにする（生成ロジックには非干渉）。
-        parking_rows = ParkingAssignment.query.filter_by(generation_id=generation_id).all()
+        parking_rows = ParkingAssignment.query.filter(
+            ParkingAssignment.date >= _g_first, ParkingAssignment.date <= _g_last,
+        ).all()
         parking_lookup = {(r.date.isoformat(), r.staff_id): r.label for r in parking_rows}
 
         shifts_data = []
@@ -5912,8 +6036,14 @@ def create_app():
             for st in staffs
         ]
 
-        oncall_rows = OncallAssignment.query.filter_by(generation_id=generation_id).all()
+        oncall_rows = OncallAssignment.query.filter(
+            OncallAssignment.date >= _g_first, OncallAssignment.date <= _g_last,
+        ).all()
         oncall_map = {r.date.isoformat(): (r.staff.name if r.staff else "") for r in oncall_rows}
+
+        # 希望休の日・出られない曜日の勤務（画面と同じ警告を印刷にも出す）
+        warnings_data += _request_conflict_warnings(
+            year, month, [s for s in shifts if s.staff_id not in on_leave_ids], staffs)
 
         # 調理シフト種類マスタのラベル（新種類の Excel/CSV/PDF 表示用）
         cook_labels = {
@@ -6346,10 +6476,10 @@ def create_app():
             return jsonify({"error": "ファイル構造が一致しないため反映できません。", "errors": errors}), 400
         first = date(year, month, 1)
         last = date(year, month, calendar.monthrange(year, month)[1])
-        any_row = GeneratedShift.query.filter(GeneratedShift.date >= first, GeneratedShift.date <= last).first()
-        if not any_row:
+        _month_rows = GeneratedShift.query.filter(GeneratedShift.date >= first, GeneratedShift.date <= last).all()
+        if not _month_rows:
             return jsonify({"error": f"{year}年{month}月の保存シフトがありません。"}), 400
-        gen_id = any_row.generation_id
+        gen_id = _month_generation_id(_month_rows)
 
         # --- C: 反映直前にDBファイルをバックアップ ---
         backup_path = _backup_db_file(year, month)

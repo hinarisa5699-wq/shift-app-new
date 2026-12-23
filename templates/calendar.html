@@ -70,17 +70,7 @@
                     class="bg-gray-600 hover:bg-gray-700 text-white font-bold py-3 px-6 rounded-lg shadow transition-colors text-base">
                 CSV出力
             </button>
-            <div class="flex flex-wrap items-center gap-1">
-                <span class="text-sm text-gray-500 font-medium" style="white-space:nowrap">Excel:</span>
-                <button style="white-space:nowrap" onclick="exportExcelSplit('care','first')"
-                        class="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-3 rounded-lg shadow transition-colors text-sm">介護看護 前半</button>
-                <button style="white-space:nowrap" onclick="exportExcelSplit('care','second')"
-                        class="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-3 rounded-lg shadow transition-colors text-sm">介護看護 後半</button>
-                <button style="white-space:nowrap" onclick="exportExcelSplit('cooking','first')"
-                        class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2 px-3 rounded-lg shadow transition-colors text-sm">調理 前半</button>
-                <button style="white-space:nowrap" onclick="exportExcelSplit('cooking','second')"
-                        class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2 px-3 rounded-lg shadow transition-colors text-sm">調理 後半</button>
-            </div>
+            <!-- Excel の4つのボタンは使わないので外した（2026-12-23 依頼「Excelいらない」） -->
             <div class="flex flex-wrap items-center gap-1">
                 <span class="text-sm text-gray-500 font-medium" style="white-space:nowrap">PDF:</span>
                 <button style="white-space:nowrap" onclick="exportPdf('care','first')"

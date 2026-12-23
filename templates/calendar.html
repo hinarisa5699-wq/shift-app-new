@@ -10,7 +10,8 @@
 
 <!-- コントロールパネル -->
 <div class="bg-white rounded-xl shadow-md p-6 mb-6">
-    <div class="flex flex-col sm:flex-row items-start sm:items-center gap-4">
+    <!-- ボタンが多いので、入りきらないときは次の行へ折り返す（枠からはみ出さない。2026-12-23 依頼） -->
+    <div class="flex flex-col sm:flex-row sm:flex-wrap items-start sm:items-center gap-4">
         <!-- 年月セレクター -->
         <div class="flex items-center gap-2">
             <label for="year-select" class="text-base font-semibold text-gray-700">年:</label>
@@ -38,66 +39,66 @@
         </div>
 
         <!-- 表示ボタン -->
-        <button onclick="loadShifts()"
+        <button style="white-space:nowrap" onclick="loadShifts()"
                 class="bg-primary-100 hover:bg-primary-200 text-primary-700 font-bold py-3 px-6 rounded-lg transition-colors text-base">
             表示
         </button>
 
         <!-- シフト生成ボタン -->
-        <button id="generate-btn" onclick="generateShift()"
+        <button style="white-space:nowrap" id="generate-btn" onclick="generateShift()"
                 class="bg-primary-600 hover:bg-primary-700 text-white font-bold py-3 px-8 rounded-lg shadow transition-colors text-lg">
             シフト生成
         </button>
 
         <!-- Googleカレンダー取り込み（URLを登録した職員ぶん。読み取りのみ） -->
-        <button id="gcal-import-btn" onclick="importGoogleCalendar()"
+        <button style="white-space:nowrap" id="gcal-import-btn" onclick="importGoogleCalendar()"
                 class="bg-white border border-primary-500 hover:bg-primary-50 text-primary-700 font-bold py-3 px-6 rounded-lg shadow transition-colors text-base">
             予定の取り込み
         </button>
 
         <!-- 出力ボタン（シフトデータがある時に表示） -->
-        <div id="export-buttons" class="hidden flex items-center gap-2 sm:ml-auto">
-            <button id="confirm-btn" onclick="confirmShift()"
+        <div id="export-buttons" class="hidden flex flex-wrap items-center gap-2 w-full">
+            <button style="white-space:nowrap" id="confirm-btn" onclick="confirmShift()"
                     class="bg-orange-600 hover:bg-orange-700 text-white font-bold py-3 px-6 rounded-lg shadow transition-colors text-base">
                 シフトを確定する
             </button>
-            <button id="unconfirm-btn" onclick="unconfirmShift()"
+            <button style="white-space:nowrap" id="unconfirm-btn" onclick="unconfirmShift()"
                     class="hidden bg-gray-500 hover:bg-gray-600 text-white font-bold py-3 px-6 rounded-lg shadow transition-colors text-base">
                 確定解除
             </button>
-            <button onclick="exportShift('csv')"
+            <button style="white-space:nowrap" onclick="exportShift('csv')"
                     class="bg-gray-600 hover:bg-gray-700 text-white font-bold py-3 px-6 rounded-lg shadow transition-colors text-base">
                 CSV出力
             </button>
-            <div class="flex items-center gap-1">
-                <span class="text-sm text-gray-500 font-medium">Excel:</span>
-                <button onclick="exportExcelSplit('care','first')"
+            <div class="flex flex-wrap items-center gap-1">
+                <span class="text-sm text-gray-500 font-medium" style="white-space:nowrap">Excel:</span>
+                <button style="white-space:nowrap" onclick="exportExcelSplit('care','first')"
                         class="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-3 rounded-lg shadow transition-colors text-sm">介護看護 前半</button>
-                <button onclick="exportExcelSplit('care','second')"
+                <button style="white-space:nowrap" onclick="exportExcelSplit('care','second')"
                         class="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-3 rounded-lg shadow transition-colors text-sm">介護看護 後半</button>
-                <button onclick="exportExcelSplit('cooking','first')"
+                <button style="white-space:nowrap" onclick="exportExcelSplit('cooking','first')"
                         class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2 px-3 rounded-lg shadow transition-colors text-sm">調理 前半</button>
-                <button onclick="exportExcelSplit('cooking','second')"
+                <button style="white-space:nowrap" onclick="exportExcelSplit('cooking','second')"
                         class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2 px-3 rounded-lg shadow transition-colors text-sm">調理 後半</button>
             </div>
-            <div class="flex items-center gap-1">
-                <span class="text-sm text-gray-500 font-medium">PDF:</span>
-                <button onclick="exportPdf('care','first')"
+            <div class="flex flex-wrap items-center gap-1">
+                <span class="text-sm text-gray-500 font-medium" style="white-space:nowrap">PDF:</span>
+                <button style="white-space:nowrap" onclick="exportPdf('care','first')"
                         class="bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-3 rounded-lg shadow transition-colors text-sm">介護看護 前半</button>
-                <button onclick="exportPdf('care','second')"
+                <button style="white-space:nowrap" onclick="exportPdf('care','second')"
                         class="bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-3 rounded-lg shadow transition-colors text-sm">介護看護 後半</button>
-                <button onclick="exportPdf('cooking','first')"
+                <button style="white-space:nowrap" onclick="exportPdf('cooking','first')"
                         class="bg-amber-600 hover:bg-amber-700 text-white font-bold py-2 px-3 rounded-lg shadow transition-colors text-sm">調理 前半</button>
-                <button onclick="exportPdf('cooking','second')"
+                <button style="white-space:nowrap" onclick="exportPdf('cooking','second')"
                         class="bg-amber-600 hover:bg-amber-700 text-white font-bold py-2 px-3 rounded-lg shadow transition-colors text-sm">調理 後半</button>
             </div>
-            <div class="flex items-center gap-1">
-                <span class="text-sm text-gray-500 font-medium">個別PDF:</span>
-                <button onclick="exportPdfIndividualAll()"
+            <div class="flex flex-wrap items-center gap-1">
+                <span class="text-sm text-gray-500 font-medium" style="white-space:nowrap">個別PDF:</span>
+                <button style="white-space:nowrap" onclick="exportPdfIndividualAll()"
                         class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 px-3 rounded-lg shadow transition-colors text-sm">全員（ZIP・1人1ファイル）</button>
                 <select id="individual-staff-select"
                         class="text-sm border border-gray-300 rounded-lg px-2 py-2 bg-white max-w-[10rem]"></select>
-                <button onclick="exportPdfIndividualOne()"
+                <button style="white-space:nowrap" onclick="exportPdfIndividualOne()"
                         class="bg-indigo-500 hover:bg-indigo-600 text-white font-bold py-2 px-3 rounded-lg shadow transition-colors text-sm">この職員</button>
             </div>
         </div>

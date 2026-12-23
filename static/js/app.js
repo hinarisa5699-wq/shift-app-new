@@ -328,6 +328,7 @@ let editBaseline = {};        // 保存済みの内容 "date|staff_id" -> {assig
 let undoCollector = null;     // 1操作分の変更前の状態を集める
 // 駐車場の手直し（ユーザー依頼 2026-11）"date|staff_id" -> "4"/"コイン"/""(外す)
 let pendingParking = {};
+let pendingBreaks = {};       // "date|staff_id" -> "11:30" / "12:30" / "13:30" / ""(自動に戻す)
 let parkingBaseline = {};     // 保存済みの駐車場 "date|staff_id" -> ラベル
 
 function editKey(dateStr, staffId) { return `${dateStr}|${staffId}`; }
@@ -495,22 +496,34 @@ function renderPalette(data) {
     registerCustomLabels(data);
     rebuildEditBaseline(data);
     const pal = data.palette || {};
-    const build = (cls, items, title) => {
+    // 札が多くて探せない（2026-12-23 依頼）→ 種類ごとに分けてたためる・検索で絞れるようにする
+    const build = (cls, items, title, isCook) => {
         const boxes = document.querySelectorAll('.' + cls);
-        const html = (!items || !items.length) ? ''
-            : `<span class="text-xs font-bold text-gray-500 mr-1">${title}</span>`
-              + items.map(it =>
-                  `<span class="palette-chip badge ${(ASSIGNMENT_MAP[it.code] || {}).badgeClass || 'badge-off'}"`
-                  + ` draggable="true" data-code="${it.code}" style="cursor:grab"`
-                  + (it.title ? ` title="${escapeHtml(it.title)}"` : '')
-                  + `>${escapeHtml(it.label)}</span>`
-              ).join('')
-              + `<span class="palette-chip badge badge-off" draggable="true" data-code="off"`
-              + ` style="cursor:grab;border:1px dashed #9ca3af">休み</span>`;
+        if (!items || !items.length) { boxes.forEach(box => { box.innerHTML = ''; }); return; }
+        const groups = isCook ? [['調理', items]] : paletteGroups(items);
+        const chip = it =>
+            `<span class="palette-chip badge ${(ASSIGNMENT_MAP[it.code] || {}).badgeClass || 'badge-off'}"`
+            + ` draggable="true" data-code="${it.code}" data-search="${escapeHtml((it.label + ' ' + (it.title || '')).toLowerCase())}"`
+            + ` style="cursor:grab"`
+            + (it.title ? ` title="${escapeHtml(it.title)}"` : '')
+            + `>${escapeHtml(it.label)}</span>`;
+        const html = `<div class="w-full flex flex-wrap items-center gap-2">`
+            + `<span class="text-xs font-bold text-gray-500 mr-1">${title}</span>`
+            + `<input type="search" class="palette-search border border-gray-300 rounded px-2 py-1 text-sm" style="width:12rem"`
+            + ` placeholder="札をさがす（例 8:30・早番）">`
+            + `<span class="palette-chip badge badge-off" draggable="true" data-code="off" data-search="休み"`
+            + ` style="cursor:grab;border:1px dashed #9ca3af">休み</span>`
+            + `<span class="text-xs text-gray-500">マスを押すと時間を打ち込んで直せます</span>`
+            + `</div>`
+            + groups.map(([name, list]) =>
+                `<details class="palette-group w-full"${(list.length > 8 && groups.length > 1) ? '' : ' open'}>`
+                + `<summary class="text-xs font-bold text-gray-600 cursor-pointer">${escapeHtml(name)}（${list.length}）</summary>`
+                + `<div class="flex flex-wrap items-center gap-2 mt-1">${list.map(chip).join('')}</div>`
+                + `</details>`).join('');
         boxes.forEach(box => { box.innerHTML = html; });
     };
-    build('palette-care', pal.care, '介護・看護:');
-    build('palette-cook', pal.cooking, '調理:');
+    build('palette-care', pal.care, '介護・看護:', false);
+    build('palette-cook', pal.cooking, '調理:', true);
     // 駐車場の札（出勤しているマスへドラッグ。マスの札はゴミ箱で外せる）
     const labels = (data.parking_slots || []).concat(['コイン']);
     const parkingHtml = `<span class="text-xs font-bold text-gray-500 mr-1">駐車場:</span>`
@@ -522,6 +535,41 @@ function renderPalette(data) {
     document.querySelectorAll('.palette-parking').forEach(box => { box.innerHTML = parkingHtml; });
     updatePendingBadge();
 }
+
+// 介護・看護の札を種類ごとに分ける（デイ／早番・遅番／訪問／看護／足した時間）
+function paletteGroups(items) {
+    const order = ['デイ', '早番・遅番', '訪問', '看護', '足した時間'];
+    const by = {};
+    items.forEach(it => {
+        const c = it.code || '';
+        let g = 'デイ';
+        if (c.indexOf('wt_') === 0) g = '足した時間';
+        else if (c === 'early' || c === 'late') g = '早番・遅番';
+        else if (c.indexOf('visit') !== -1) g = '訪問';
+        else if (c === 'nurse_short') g = '看護';
+        (by[g] = by[g] || []).push(it);
+    });
+    return order.filter(g => by[g]).map(g => [g, by[g]]);
+}
+
+// 札の検索（打った文字が入っている札だけを残す）
+document.addEventListener('input', e => {
+    const box = e.target.closest && e.target.closest('.palette-search');
+    if (!box) return;
+    const root = box.closest('.palette-care, .palette-cook');
+    if (!root) return;
+    const q = box.value.trim().toLowerCase().replace(/：/g, ':');
+    root.querySelectorAll('.palette-group').forEach(g => {
+        let hit = 0;
+        g.querySelectorAll('.palette-chip').forEach(c => {
+            const ok = !q || (c.dataset.search || '').indexOf(q) !== -1;
+            c.style.display = ok ? '' : 'none';
+            if (ok) hit++;
+        });
+        g.style.display = hit ? '' : 'none';
+        if (q && hit) g.open = true;
+    });
+});
 
 function setEditStatus(msg, kind) {
     const els = document.querySelectorAll('.edit-status');
@@ -541,7 +589,8 @@ function setEditStatus(msg, kind) {
 }
 
 function updatePendingBadge() {
-    const n = Object.keys(pendingEdits).length + Object.keys(pendingParking).length;
+    const n = Object.keys(pendingEdits).length + Object.keys(pendingParking).length
+        + Object.keys(pendingBreaks).length;
     document.querySelectorAll('.pending-count').forEach(badge => {
         badge.textContent = n ? `未保存の変更 ${n}件` : '';
     });
@@ -637,18 +686,21 @@ function checkPublicHolidayLocally() {
 }
 
 function discardShiftEdits() {
-    if (!Object.keys(pendingEdits).length && !Object.keys(pendingParking).length) {
+    if (!Object.keys(pendingEdits).length && !Object.keys(pendingParking).length
+        && !Object.keys(pendingBreaks).length) {
         setEditStatus('取り消す変更はありません'); return;
     }
     pendingEdits = {};
     pendingParking = {};
+    pendingBreaks = {};
     editUndoStack = [];
     setEditStatus('変更をすべて取り消しました（保存済みの内容に戻しました）', 'ok');
     loadShifts(currentYear, currentMonth);
 }
 
 function saveShiftEdits() {
-    if (!Object.keys(pendingEdits).length && !Object.keys(pendingParking).length) {
+    if (!Object.keys(pendingEdits).length && !Object.keys(pendingParking).length
+        && !Object.keys(pendingBreaks).length) {
         setEditStatus('変更はありません（表のマスをドラッグすると変えられます）', 'error');
         return;
     }
@@ -663,6 +715,11 @@ function saveShiftEdits() {
         if (v.visit_slot !== undefined) ch.visit_slot = v.visit_slot;
         return ch;
     });
+    // 休憩の時刻だけの変更は、勤務の変更のあとに送る（勤務を変えると休憩がふつうの時刻に戻るため）
+    Object.entries(pendingBreaks).forEach(([k, b]) => {
+        const parts = k.split('|');
+        changes.push({ date: parts[0], staff_id: Number(parts[1]), break_start: b });
+    });
     if (!changes.length && !parking.length) return;
     const btns = document.querySelectorAll('.save-edits-btn');
     btns.forEach(b => { b.disabled = true; b.textContent = '保存中...'; });
@@ -676,6 +733,7 @@ function saveShiftEdits() {
             if (!res.ok) throw new Error(res.j.error || '保存に失敗しました');
             pendingEdits = {};
             pendingParking = {};
+            pendingBreaks = {};
             editUndoStack = [];
             setEditStatus(`保存しました（${res.j.applied}件）`, 'ok');
             loadShifts(currentYear, currentMonth);
@@ -1072,8 +1130,18 @@ function initShiftDragAndDrop() {
     // 役員: セルをクリックすると予定を選ぶ画面が出る
     table.addEventListener('click', e => {
         const td = e.target.closest('td.shift-cell');
-        if (!td || td.dataset.group !== 'plan') return;
-        openExecModal(td.dataset.date, Number(td.dataset.staff), td.dataset.assignment || '');
+        if (!td) return;
+        if (td.dataset.group === 'plan') {
+            openExecModal(td.dataset.date, Number(td.dataset.staff), td.dataset.assignment || '');
+            return;
+        }
+        // 駐車場・訪問の札を押したときは開かない（ドラッグ用）
+        if (e.target.closest('.parking-chip, .visit-chip')) return;
+        // 手直しのバーが出ている（編集できる）ときだけ開く
+        if (!document.querySelector('.edit-bar:not(.hidden)')) return;
+        if (td.dataset.group === 'care' || td.dataset.group === 'cooking') {
+            openCellEditor(td.dataset.date, Number(td.dataset.staff), td.dataset.group);
+        }
     });
 
     // オンコール担当の入れ替え（プルダウン）
@@ -2657,4 +2725,230 @@ function importDiffMessage(month, j) {
     return parts.length
         ? `${month}月の予定を取り込みました（変わったところだけ）：` + parts.join(' / ')
         : `${month}月の予定に変わったところはありませんでした。`;
+}
+
+
+// ===========================================================================
+// マスを押して直す（2026-12-23 依頼「タブの量がおおくてさがせない　全員入力で手直し出来るように」）
+//   ・介護・看護: 時間を打ち込んで入れる（同じ時間の札があればそれを使い、無ければ作る）
+//   ・休憩: 自動／11:30／12:30／13:30（2026-12-22 依頼「早番の休憩を変えられるように」）
+//   ・よく使う札・休み・札の検索
+//   自動作成は今までどおり、職員ごとに登録してあるパターンだけを使う（ここで足した時間は使わない）。
+// ===========================================================================
+let cellEditTarget = null;   // {date, staffId, group}
+
+function cellTimeOptions(selected) {
+    const out = [];
+    for (let h = 6; h <= 21; h++) {
+        for (const m of ['00', '15', '30', '45']) {
+            const t = `${h}:${m}`;
+            out.push(`<option value="${t}"${t === selected ? ' selected' : ''}>${t}</option>`);
+        }
+    }
+    return out.join('');
+}
+
+function frequentCodes(group, limit) {
+    const count = {};
+    const staffGroup = {};
+    ((currentShiftData || {}).staff_list || []).forEach(s => { staffGroup[s.id] = s.department; });
+    ((currentShiftData || {}).shifts || []).forEach(x => {
+        const g = staffGroup[x.staff_id] === 'cooking' ? 'cooking' : 'care';
+        if (g !== group || !x.assignment) return;
+        if (['off', 'cook_off', 'exec_off'].indexOf(x.assignment) !== -1) return;
+        if (String(x.assignment).indexOf('exec:') === 0) return;
+        count[x.assignment] = (count[x.assignment] || 0) + 1;
+    });
+    return Object.keys(count).sort((a, b) => count[b] - count[a]).slice(0, limit);
+}
+
+function paletteItemsFor(group) {
+    const pal = (currentShiftData || {}).palette || {};
+    return (group === 'cooking' ? pal.cooking : pal.care) || [];
+}
+
+function ensureCellEditorModal() {
+    let modal = document.getElementById('cell-edit-modal');
+    if (modal) return modal;
+    modal = document.createElement('div');
+    modal.id = 'cell-edit-modal';
+    modal.className = 'hidden fixed inset-0 z-50 flex items-center justify-center';
+    modal.style.background = 'rgba(0,0,0,0.35)';
+    modal.innerHTML = '<div class="bg-white rounded-xl shadow-xl p-5 w-full mx-4" style="max-width:34rem;max-height:90vh;overflow:auto">'
+        + '<div class="flex items-center justify-between mb-3">'
+        + '<h3 id="cell-edit-title" class="text-lg font-bold text-primary-800"></h3>'
+        + '<button type="button" id="cell-edit-close" class="text-gray-500 hover:text-gray-800 text-sm font-bold px-2">閉じる</button>'
+        + '</div>'
+        + '<div id="cell-edit-now" class="text-sm text-gray-700 mb-3"></div>'
+        + '<div id="cell-edit-time" class="mb-4 p-3 rounded-lg bg-gray-50 border border-gray-200">'
+        + '<div class="text-sm font-bold text-gray-700 mb-2">時間を打ち込んで入れる</div>'
+        + '<div class="flex flex-wrap items-center gap-2 text-sm">'
+        + '<select id="cell-edit-start" class="border rounded px-2 py-1"></select><span>〜</span>'
+        + '<select id="cell-edit-end" class="border rounded px-2 py-1"></select>'
+        + '<label class="ml-2">休憩 <select id="cell-edit-breakmin" class="border rounded px-2 py-1">'
+        + '<option value="0">なし</option><option value="30">30分</option><option value="45">45分</option><option value="60">60分</option>'
+        + '</select></label>'
+        + '<button type="button" id="cell-edit-time-apply" class="bg-primary-600 hover:bg-primary-700 text-white font-bold py-1 px-3 rounded">この時間で入れる</button>'
+        + '</div></div>'
+        + '<div id="cell-edit-break" class="mb-4 p-3 rounded-lg bg-amber-50 border border-amber-200">'
+        + '<div class="text-sm font-bold text-amber-800 mb-2">休憩（A=11:30・B=12:30・C=13:30）</div>'
+        + '<div id="cell-edit-break-btns" class="flex flex-wrap gap-2"></div>'
+        + '<div class="text-xs text-gray-600 mt-1">「自動」はアプリが並べます（早番は11:30）。選んだ時刻は保存のあとも動かしません。</div>'
+        + '</div>'
+        + '<div class="mb-2 text-sm font-bold text-gray-700">札から選ぶ</div>'
+        + '<input type="search" id="cell-edit-search" class="border border-gray-300 rounded px-2 py-1 text-sm w-full mb-2" placeholder="さがす（例 8:30・早番・訪問）">'
+        + '<div id="cell-edit-chips" class="flex flex-wrap gap-2"></div>'
+        + '</div>';
+    document.body.appendChild(modal);
+    modal.addEventListener('click', e => { if (e.target === modal) closeCellEditor(); });
+    modal.querySelector('#cell-edit-close').addEventListener('click', closeCellEditor);
+    modal.querySelector('#cell-edit-time-apply').addEventListener('click', applyCellTime);
+    modal.querySelector('#cell-edit-search').addEventListener('input', renderCellEditorChips);
+    modal.querySelector('#cell-edit-chips').addEventListener('click', e => {
+        const b = e.target.closest('[data-code]');
+        if (!b || !cellEditTarget) return;
+        const code = b.dataset.code;
+        applyLocalEdit(cellEditTarget.date, cellEditTarget.staffId, code === 'off' ? '' : code);
+        delete pendingBreaks[editKey(cellEditTarget.date, cellEditTarget.staffId)];
+        updatePendingBadge();
+        setEditStatus('入れました（保存を押すと確定します）', 'ok');
+        closeCellEditor();
+    });
+    modal.querySelector('#cell-edit-break-btns').addEventListener('click', e => {
+        const b = e.target.closest('[data-break]');
+        if (!b || !cellEditTarget) return;
+        applyLocalBreak(cellEditTarget.date, cellEditTarget.staffId, b.dataset.break);
+        closeCellEditor();
+    });
+    return modal;
+}
+
+function currentCellRow(dateStr, staffId) {
+    return ((currentShiftData || {}).shifts || []).find(x => x.date === dateStr && x.staff_id === staffId);
+}
+
+function openCellEditor(dateStr, staffId, group) {
+    if (!currentShiftData) return;
+    cellEditTarget = { date: dateStr, staffId: staffId, group: group };
+    const modal = ensureCellEditorModal();
+    const staff = (currentShiftData.staff_list || []).find(x => x.id === staffId) || {};
+    const md = dateStr.replace(/^\d+-0?/, '').replace(/-0?/, '/');
+    modal.querySelector('#cell-edit-title').textContent = `${staff.name || ''}　${md}`;
+    const row = currentCellRow(dateStr, staffId);
+    const code = row ? row.assignment : '';
+    const nowLabel = code ? ((ASSIGNMENT_MAP[code] || {}).label || code) : '休み';
+    modal.querySelector('#cell-edit-now').innerHTML = `いま: <b>${nowLabel}</b>`;
+    // 時間の打ち込みは介護・看護だけ（調理の種類を増やすと自動作成に影響するため）
+    modal.querySelector('#cell-edit-time').style.display = group === 'care' ? '' : 'none';
+    if (group === 'care') {
+        modal.querySelector('#cell-edit-start').innerHTML = cellTimeOptions('8:30');
+        modal.querySelector('#cell-edit-end').innerHTML = cellTimeOptions('12:30');
+        modal.querySelector('#cell-edit-breakmin').value = '0';
+    }
+    // 休憩は介護・看護で、勤務が入っているマスだけ
+    const working = code && ['off', 'cook_off', 'exec_off'].indexOf(code) === -1;
+    const breakBox = modal.querySelector('#cell-edit-break');
+    breakBox.style.display = (group === 'care' && working) ? '' : 'none';
+    if (group === 'care' && working) {
+        const key = editKey(dateStr, staffId);
+        const pending = Object.prototype.hasOwnProperty.call(pendingBreaks, key) ? pendingBreaks[key] : null;
+        const cur = pending !== null ? pending : (row.break_manual ? (row.break_start || '') : '');
+        const opts = [['', '自動'], ['11:30', 'A 11:30'], ['12:30', 'B 12:30'], ['13:30', 'C 13:30']];
+        modal.querySelector('#cell-edit-break-btns').innerHTML = opts.map(([v, lb]) =>
+            `<button type="button" data-break="${v}" class="px-3 py-1 rounded border text-sm font-bold `
+            + (v === cur ? 'bg-amber-500 text-white border-amber-600' : 'bg-white text-amber-800 border-amber-300')
+            + `">${lb}</button>`).join('')
+            + (row.break_start ? `<span class="text-xs text-gray-600 self-center">いまの休憩 ${row.break_start}〜</span>` : '');
+    }
+    modal.querySelector('#cell-edit-search').value = '';
+    renderCellEditorChips();
+    modal.classList.remove('hidden');
+}
+
+function renderCellEditorChips() {
+    const modal = document.getElementById('cell-edit-modal');
+    if (!modal || !cellEditTarget) return;
+    const q = modal.querySelector('#cell-edit-search').value.trim().toLowerCase().replace(/：/g, ':');
+    const items = paletteItemsFor(cellEditTarget.group);
+    let list;
+    if (q) {
+        list = items.filter(it => ((it.label || '') + ' ' + (it.title || '')).toLowerCase().indexOf(q) !== -1);
+    } else {
+        // 何も打っていないときは、その月によく使っている札を上に出す
+        const freq = frequentCodes(cellEditTarget.group, 8);
+        const byCode = {};
+        items.forEach(it => { byCode[it.code] = it; });
+        list = freq.map(c => byCode[c]).filter(Boolean);
+        if (list.length < 8) {
+            items.forEach(it => { if (list.length < 8 && list.indexOf(it) === -1) list.push(it); });
+        }
+    }
+    const chip = it => `<button type="button" data-code="${it.code}" class="badge ${(ASSIGNMENT_MAP[it.code] || {}).badgeClass || 'badge-off'}"`
+        + (it.title ? ` title="${escapeHtml(it.title)}"` : '') + `>${escapeHtml(it.label)}</button>`;
+    const offCode = cellEditTarget.group === 'cooking' ? 'cook_off' : 'off';
+    modal.querySelector('#cell-edit-chips').innerHTML =
+        `<button type="button" data-code="${offCode}" class="badge badge-off" style="border:1px dashed #9ca3af">休み</button>`
+        + (list.length ? list.map(chip).join('') : '<span class="text-sm text-gray-500">合う札がありません</span>')
+        + (q ? '' : '<span class="text-xs text-gray-500 w-full">よく使う札だけ出しています。ほかの札は上の欄でさがせます。</span>');
+}
+
+function closeCellEditor() {
+    const modal = document.getElementById('cell-edit-modal');
+    if (modal) modal.classList.add('hidden');
+    cellEditTarget = null;
+}
+
+function applyLocalBreak(dateStr, staffId, breakStart) {
+    const row = currentCellRow(dateStr, staffId);
+    if (!row) return;
+    pendingBreaks[editKey(dateStr, staffId)] = breakStart || '';
+    if (breakStart) {
+        row.break_start = breakStart;
+        row.break_manual = true;
+    } else {
+        row.break_manual = false;
+    }
+    renderCalendar(currentShiftData, currentYear, currentMonth);
+    updatePendingBadge();
+    setEditStatus(breakStart ? `休憩を${breakStart}にしました（保存を押すと確定します）`
+                             : '休憩を自動に戻しました（保存を押すと確定します）', 'ok');
+}
+
+function applyCellTime() {
+    if (!cellEditTarget) return;
+    const target = cellEditTarget;
+    const modal = document.getElementById('cell-edit-modal');
+    const start = modal.querySelector('#cell-edit-start').value;
+    const end = modal.querySelector('#cell-edit-end').value;
+    const breakMin = Number(modal.querySelector('#cell-edit-breakmin').value || 0);
+    const toMin = t => { const p = t.split(':'); return Number(p[0]) * 60 + Number(p[1]); };
+    if (toMin(end) <= toMin(start)) { setEditStatus('終わりの時刻は始まりより後にしてください', 'error'); return; }
+    fetchWithCsrf('/api/work-times/find-or-create', {
+        method: 'POST',
+        body: JSON.stringify({ start_time: start, end_time: end, break_minutes: breakMin }),
+    })
+        .then(r => r.json().then(j => ({ ok: r.ok, j: j })))
+        .then(res => {
+            if (!res.ok) throw new Error(res.j.error || '時間を入れられませんでした');
+            const slot = res.j;
+            ASSIGNMENT_MAP[slot.code] = {
+                label: escapeHtml(slot.display_label), badgeClass: 'badge-care-time',
+                title: escapeHtml(slot.detail_text || slot.display_label),
+            };
+            const pal = currentShiftData.palette = currentShiftData.palette || {};
+            pal.care = pal.care || [];
+            if (!pal.care.some(it => it.code === slot.code)) {
+                pal.care.push({ code: slot.code, label: slot.display_label, title: slot.detail_text });
+            }
+            if (slot.counts) {
+                currentShiftData.care_counts = currentShiftData.care_counts || {};
+                currentShiftData.care_counts[slot.code] = slot.counts;
+            }
+            applyLocalEdit(target.date, target.staffId, slot.code);
+            delete pendingBreaks[editKey(target.date, target.staffId)];
+            updatePendingBadge();
+            setEditStatus(`${slot.display_label} を入れました（保存を押すと確定します）`, 'ok');
+            closeCellEditor();
+        })
+        .catch(err => setEditStatus(err.message, 'error'));
 }

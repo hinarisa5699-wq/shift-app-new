@@ -695,6 +695,9 @@ class GeneratedShift(db.Model):
     #   （ユーザー依頼 2026-08:「元の表示の下へ訪問(午前)を付けたい」）。
     bath_role = db.Column(db.String(5), nullable=True)  # お風呂当番: "中" / "外" / None
     meal_assist = db.Column(db.String(20), nullable=True)  # 食事介助の担当時間帯 e.g. "12:00-13:00" / None
+    # 休憩の時刻を画面で手で決めたか（2026-12-22 依頼「早番の休憩を変えられるように」）。
+    #   True のあいだは、保存のたびの並べ直しで動かさない。勤務を変えたら False に戻す。
+    break_manual = db.Column(db.Boolean, default=False)
 
     def to_dict(self):
         """辞書形式に変換"""
@@ -719,6 +722,7 @@ class GeneratedShift(db.Model):
             "visit_slot": self.visit_slot,
             "bath_role": self.bath_role,
             "meal_assist": self.meal_assist,
+            "break_manual": bool(self.break_manual),
         }
 
 

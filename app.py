@@ -63,7 +63,7 @@ from solver import (
 )
 from export import (
     export_excel, export_csv, export_pdf, export_pdf_individual,
-    export_excel_group_half, export_pdf_from_excel,
+    export_excel_group_half, export_pdf_from_excel, break_floor_warnings,
     parse_uploaded_shift_excel, parse_shift_cell, state_to_cell_text,
     recompute_warnings_from_shifts, ASSIGNMENT_LABELS, configure_operating_days,
     register_day_off_requests, register_care_time_slots,
@@ -652,6 +652,20 @@ def _request_conflict_warnings(year, month, shift_rows, staffs):
                             f"（勤務できる曜日: {days_txt}）"),
             })
     return out
+
+
+def _break_floor_warnings_for(shift_rows, staffs):
+    """休憩中のフロアの人数の警告（export.break_floor_warnings を ORM の行で呼ぶ）。"""
+    _ids, q_names, q_codes = _build_staff_qualification_maps()
+    staff_list = [
+        {"id": st.id, "name": st.name, "department": st.staff_group,
+         "job_category": getattr(st, "job_category", "caregiver") or "caregiver",
+         "count_as_care": bool(getattr(st, "count_as_care", False)),
+         "qualifications": q_names.get(st.id, []),
+         "qualification_codes": q_codes.get(st.id, [])}
+        for st in staffs
+    ]
+    return break_floor_warnings([r.to_dict() for r in shift_rows], staff_list)
 
 
 # 役員のセルに入れる「休み」。自動作成では勤務を入れないので、
@@ -1366,6 +1380,8 @@ def _run_migrations(app):
         cursor.execute("ALTER TABLE generated_shift ADD COLUMN bath_role VARCHAR(5)")
     if "meal_assist" not in columns:
         cursor.execute("ALTER TABLE generated_shift ADD COLUMN meal_assist VARCHAR(20)")
+    if "break_manual" not in columns:
+        cursor.execute("ALTER TABLE generated_shift ADD COLUMN break_manual BOOLEAN DEFAULT 0")
 
     # ShiftPattern テーブル — 新カラム追加
     tables = [row[0] for row in cursor.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
@@ -4292,6 +4308,37 @@ def create_app():
         _sync_care_time_slots()
         return jsonify(slot.to_dict()), 201
 
+    @app.route("/api/work-times/find-or-create", methods=["POST"])
+    def api_work_time_find_or_create():
+        """マスに打ち込んだ時間の札を返す（2026-12-23 依頼「全員入力で手直し出来るように」）。
+
+        同じ時間・同じ休憩で名前の付いていない札があればそれを使い、無ければ作る。
+        名前の付いた札（例「カイテク 8:30-12:30」）は、その人の勤務の意味が変わるので使わない。
+        自動作成はこの札を使わない（職員ごとに登録したパターンだけを使う）。
+        """
+        data = request.get_json(silent=True) or {}
+        start = _clean_time(data.get("start_time"))
+        end = _clean_time(data.get("end_time"))
+        if not start or not end:
+            return jsonify({"error": "開始時刻と終了時刻を入れてください"}), 400
+        brk = max(0, safe_int(data.get("break_minutes"), 0))
+        for slot in WorkTimeSlot.query.filter_by(staff_group="care").all():
+            if ((slot.label or "").strip() == "" and slot.start_time == start
+                    and slot.end_time == end and not slot.start_time2
+                    and (slot.break_minutes or 0) == brk):
+                return jsonify(slot.to_dict())
+        max_order = db.session.query(
+            db.func.max(WorkTimeSlot.display_order)).scalar() or 0
+        slot = WorkTimeSlot(staff_group="care", label="", start_time=start, end_time=end,
+                            break_minutes=brk, display_order=max_order + 1)
+        error = _work_time_error(slot)
+        if error:
+            return jsonify({"error": error}), 400
+        db.session.add(slot)
+        db.session.commit()
+        _sync_care_time_slots()
+        return jsonify(slot.to_dict()), 201
+
     @app.route("/api/work-times/<int:slot_id>", methods=["PUT"])
     def api_work_time_update(slot_id):
         """勤務時間の名前・時刻を直す（コード=wt_<id> は変わらないので既存シフトは保たれる）。"""
@@ -5024,6 +5071,8 @@ def create_app():
 
         # 希望休の日・出られない曜日の勤務（作成後の希望休・手直し・固定の職員も対象）
         conflict_warnings = _request_conflict_warnings(year, month, shifts, all_staff)
+        # 休憩中のフロアの人数（同時に休憩2人まで・フロア2人以上・午前3人以上）
+        conflict_warnings += _break_floor_warnings_for(shifts, all_staff)
 
         # ⑧ 祝日リスト
         holidays = {}
@@ -5695,7 +5744,14 @@ def create_app():
                 if _b:
                     _h, _m = _b.split(":")
                     _b = f"{int(_h):02d}:{_m}"
-                row.break_start = _b or None
+                # 画面で選んだ休憩は「手で決めた」として、並べ直しで動かさない。
+                #   "" (自動) を選んだら自動に戻し、ふつうの時刻から並べ直す。
+                if _b:
+                    row.break_start = _b
+                    row.break_manual = True
+                else:
+                    row.break_manual = False
+                    row.break_start = _default_break_for(row.assignment)
                 applied += 1
                 continue
 
@@ -5762,6 +5818,7 @@ def create_app():
                 #   「手で直したマスにも休憩が入るように」）。並べ直しはこのあと月全体で行う。
                 row.bath_role = None
                 row.break_start = _default_break_for(code)
+                row.break_manual = False
                 row.counselor_desk_slots = None
                 row.meal_assist = None
             applied += 1
@@ -5803,6 +5860,7 @@ def create_app():
             # 勤務時間の札（ステーションの応援など）の休憩は手で入れた時刻のまま動かさない
             _items = [{"assignment": _r.assignment, "break_start": _r.break_start,
                        "bath_role": _r.bath_role, "meal_assist": _r.meal_assist,
+                       "break_manual": bool(_r.break_manual),
                        "staff_id": _r.staff_id, "_row": _r} for _r in _rows
                       if not str(_r.assignment or "").startswith("wt_")]
             if limit_simultaneous_breaks(_items, care_nurse_ids=_care_nurse_ids):
@@ -6042,8 +6100,9 @@ def create_app():
         oncall_map = {r.date.isoformat(): (r.staff.name if r.staff else "") for r in oncall_rows}
 
         # 希望休の日・出られない曜日の勤務（画面と同じ警告を印刷にも出す）
-        warnings_data += _request_conflict_warnings(
-            year, month, [s for s in shifts if s.staff_id not in on_leave_ids], staffs)
+        _active_rows = [s for s in shifts if s.staff_id not in on_leave_ids]
+        warnings_data += _request_conflict_warnings(year, month, _active_rows, staffs)
+        warnings_data += _break_floor_warnings_for(_active_rows, staffs)
 
         # 調理シフト種類マスタのラベル（新種類の Excel/CSV/PDF 表示用）
         cook_labels = {

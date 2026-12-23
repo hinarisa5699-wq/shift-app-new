@@ -1075,7 +1075,8 @@ def limit_simultaneous_breaks(day_items, time_ranges=None,
     def fixed(it):
         if it.get("staff_id") in care_nurse_ids and it.get("meal_assist") == "12:00-13:00":
             return False   # 介護人数に数える看護師は C(13:30) にもずらせる
-        return (it.get("bath_role") == "中"
+        return (it.get("break_manual")   # 画面で手で決めた休憩は動かさない
+                or it.get("bath_role") == "中"
                 or it.get("assignment") in _FIXED_BREAK
                 or it.get("assignment") == "nurse_short"
                 or it.get("meal_assist") == "12:00-13:00")

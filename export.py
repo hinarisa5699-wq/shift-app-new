@@ -239,6 +239,18 @@ _LATE_SLOT_CODES: set = set()
 _CARE_TIME_SLOT_FILL = PatternFill(start_color="CCFBF1", end_color="CCFBF1", fill_type="solid")
 
 
+# 勤務時間マスタの札の時間帯 {code: {"blocks": [(開始分, 終了分)], "visit_am", "visit_pm"}}
+_CARE_TIME_SLOT_SPANS: dict = {}
+
+
+def _hm_to_min(text):
+    """"8:30" / "08:30" → 510。読めなければ None。"""
+    m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", str(text or ""))
+    if not m:
+        return None
+    return int(m.group(1)) * 60 + int(m.group(2))
+
+
 def register_care_time_slots(slots):
     """勤務時間マスタ（介護看護）を出力・集計へ取り込む。
 
@@ -296,6 +308,23 @@ def register_care_time_slots(slots):
         if "遅番" in _name:
             late_codes.add(code)
     _CARE_TIME_SLOT_CODES = codes
+    _CARE_TIME_SLOT_SPANS.clear()
+    for slot in (slots or []):
+        code = (slot.get("code") or "").strip()
+        if code not in codes:
+            continue
+        blocks = []
+        for a, b in ((slot.get("start_time"), slot.get("end_time")),
+                     (slot.get("start_time2"), slot.get("end_time2"))):
+            sa, sb = _hm_to_min(a), _hm_to_min(b)
+            if sa is not None and sb is not None and sb > sa:
+                blocks.append((sa, sb))
+        cnt = slot.get("counts") or {}
+        _CARE_TIME_SLOT_SPANS[code] = {
+            "blocks": blocks,
+            "visit_am": bool(cnt.get("visit_am")) and not cnt.get("day_am"),
+            "visit_pm": bool(cnt.get("visit_pm")) and not cnt.get("day_pm"),
+        }
     _EARLY_SLOT_CODES.clear()
     _EARLY_SLOT_CODES.update(early_codes)
     _LATE_SLOT_CODES.clear()
@@ -2390,3 +2419,117 @@ def build_login_cards_pdf(cards, view_url=""):
 
     out = pdf.output()
     return bytes(out)
+
+
+# ===========================================================================
+# 休憩中のフロアの人数（2026-12-22 依頼「早番の休憩を変えられるように」）
+#   休憩は 11:30 / 12:30 / 13:30 の3つの枠・同時に休憩は2人まで。
+#   休憩中もフロアに2人以上、午前（12:00より前）は3人以上。
+#   休憩を手で変えた結果これを破ったら警告にする（並べ直しでは直さない）。
+# ===========================================================================
+_FLOOR_FIXED_RANGES = {
+    "day_pattern1": (510, 1050), "day_pattern2": (540, 960),
+    "day_pattern3": (510, 750), "day_pattern4": (810, 1050),
+    "day_pattern5": (750, 990),
+    "visit_am": (510, 750), "visit_pm": (810, 1050),
+    "day_p3_visit_pm": (510, 1050), "visit_am_day_p4": (510, 1050),
+    "visit_full": (510, 1050),
+    "early": (450, 990), "late": (570, 1110),
+    "nurse_short": (570, 810),
+}
+_FLOOR_CHECK_TIMES = [690, 720, 750, 780, 810, 840]   # 11:30〜14:00 を30分ごと
+_BREAK_MAX_TOGETHER = 2
+_FLOOR_MIN = 2
+_FLOOR_MIN_AM = 3
+_FLOOR_AM_END = 720   # 12:00 より前を午前とみなす
+
+
+def _fmt_min(m):
+    return f"{m // 60}:{m % 60:02d}"
+
+
+def _floor_blocks(code):
+    if code in _FLOOR_FIXED_RANGES:
+        return [_FLOOR_FIXED_RANGES[code]]
+    span = _CARE_TIME_SLOT_SPANS.get(code)
+    return list(span["blocks"]) if span else []
+
+
+def _floor_on_visit(it, t):
+    """その時刻に訪問に出ているか。"""
+    code = it.get("assignment") or ""
+    slot = it.get("visit_slot") or ""
+    if slot == "am" and t < 750:
+        return True
+    if slot == "pm" and t >= 810:
+        return True
+    if code in ("visit_am", "visit_pm", "visit_full"):
+        return True
+    if code == "day_p3_visit_pm" and t >= 750:
+        return True
+    if code == "visit_am_day_p4" and t < 750:
+        return True
+    span = _CARE_TIME_SLOT_SPANS.get(code)
+    if span:
+        if span["visit_am"] and t < 750:
+            return True
+        if span["visit_pm"] and t >= 750:
+            return True
+    return False
+
+
+def break_floor_warnings(shifts_data, staff_list):
+    """休憩中のフロアの人数を日ごとに調べて警告を返す。
+
+    数えるのは介護の職員（看護師・PT・ドライバー・役員・事務・調理は数えない。
+    「介護人数に数える」看護師は数える）。その時刻に勤務時間内で、訪問に出ておらず、
+    休憩中でない人をフロアの人数とする。
+    戻り値: [{"date", "warning_type", "message"}, ...]
+    """
+    staff_by_id = {st["id"]: st for st in staff_list}
+    by_date = {}
+    for it in shifts_data:
+        st = staff_by_id.get(it.get("staff_id"))
+        if st is None or st.get("department") == "cooking" or _is_nurse_or_pt_staff(st):
+            continue
+        code = str(it.get("assignment") or "")
+        if code in ("", "off", "exec_off") or code.startswith(("exec:", "cooking")):
+            continue
+        by_date.setdefault(it["date"], []).append(it)
+
+    out = []
+    for d_str in sorted(by_date):
+        items = by_date[d_str]
+        too_many, short = [], []
+        for t in _FLOOR_CHECK_TIMES:
+            present = [it for it in items
+                       if any(a <= t and t + 30 <= b for a, b in _floor_blocks(it["assignment"]))]
+            on_break = []
+            for it in present:
+                bs = _hm_to_min(it.get("break_start"))
+                if bs is not None and bs <= t < bs + 60:
+                    on_break.append(it)
+            if not on_break:
+                continue
+            floor = [it for it in present
+                     if it not in on_break and not _floor_on_visit(it, t)]
+            need = _FLOOR_MIN_AM if t < _FLOOR_AM_END else _FLOOR_MIN
+            if len(on_break) > _BREAK_MAX_TOGETHER:
+                too_many.append((t, on_break))
+            if len(floor) < need:
+                short.append((t, len(floor), need))
+        if too_many:
+            t, who = too_many[0]
+            names = "・".join(str(it.get("staff_name") or "") for it in who)
+            out.append({
+                "date": d_str, "warning_type": "break_too_many",
+                "message": (f"休憩が同時に{len(who)}人になっています"
+                            f"（{_fmt_min(t)}〜 {names}）。同時に休憩は{_BREAK_MAX_TOGETHER}人まで"),
+            })
+        if short:
+            times = "、".join(f"{_fmt_min(t)}〜 {n}人（{need}人以上）" for t, n, need in short)
+            out.append({
+                "date": d_str, "warning_type": "break_floor_short",
+                "message": f"休憩中のフロアの人数が足りません: {times}",
+            })
+    return out

@@ -1627,10 +1627,11 @@ function renderWarnings(warnings) {
         return;
     }
 
-    // 警告は×で閉じられる（月ごとに閉じた状態を覚える）
-    const wKey = `shiftWarnClosed_${currentYear}_${currentMonth}`;
-    let closed = false;
-    try { closed = localStorage.getItem(wKey) === '1'; } catch (e) { closed = false; }
+    // 警告はいつも閉じた状態で出す（2026-12-23 依頼「警告は常に閉じといて」）。
+    //   「開く」を押したときだけ、その画面を見ているあいだ開いておく（読み込み直すとまた閉じる）。
+    const wKey = `shiftWarnOpen_${currentYear}_${currentMonth}`;
+    window.__warnOpen = window.__warnOpen || {};
+    const closed = !window.__warnOpen[wKey];
     container.dataset.warnKey = wKey;
     if (closed) {
         container.innerHTML = '<div class="bg-red-50 border-l-4 border-red-500 rounded-lg px-4 py-2 flex items-center justify-between">'
@@ -1639,7 +1640,7 @@ function renderWarnings(warnings) {
             + '</div>';
         const ob = document.getElementById('warnings-open-btn');
         if (ob) ob.addEventListener('click', () => {
-            try { localStorage.removeItem(wKey); } catch (e) {}
+            window.__warnOpen[wKey] = true;
             renderWarnings(warnings);
         });
         showElement('warnings-container');
@@ -1672,7 +1673,7 @@ function renderWarnings(warnings) {
     container.innerHTML = html;
     const cb = document.getElementById('warnings-close-btn');
     if (cb) cb.addEventListener('click', () => {
-        try { localStorage.setItem(wKey, '1'); } catch (e) {}
+        window.__warnOpen[wKey] = false;
         renderWarnings(warnings);
     });
     showElement('warnings-container');

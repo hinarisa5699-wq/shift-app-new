@@ -580,6 +580,19 @@ def _assignment_label(code) -> str:
     return ASSIGNMENT_LABELS.get(code, "")
 
 
+# 印刷で「その期間に何も入っていない」とみなすセルの表示（2026-12-23 依頼）
+_IDLE_CELL_TEXTS = ("", "休")
+
+
+def _is_idle_row(texts) -> bool:
+    """その期間に勤務・希望休・予定が1つも無い行か（休みと空欄だけ）。
+
+    ユーザー依頼 2026-12-23:「その表の期間に1日も入っていない職員の行は出さないで（見づらい）」。
+    「希望休」だけの行は残す（希望休を見たいので）。
+    """
+    return all((t or "").strip() in _IDLE_CELL_TEXTS for t in texts)
+
+
 def _care_cell_text(d_str, sid, assignment_map, bath_map, desk_slot_map, break_map=None):
     """ケアスタッフ 1 セルの (assignment, 表示テキスト) を組み立てる。"""
     asgn = assignment_map.get(d_str, {}).get(sid, "")
@@ -757,6 +770,7 @@ def _write_group_sheet(
     parking_map=None,
     title_override=None,
     break_map=None,
+    hide_idle_rows=False,
 ):
     """1 グループ（介護 or 調理）を「縦＝職員名・横＝日付」で 1 シートに書き込む。
     fit_one_page=True のとき、印刷時に横もA4横1ページに収める（依頼文25・4分割向け）。
@@ -859,6 +873,7 @@ def _write_group_sheet(
         name_cell.border = THIN_BORDER
 
         work_days = 0
+        row_texts = []
         for i, d in enumerate(dates):
             col = first_date_col + i
             d_str = d.isoformat()
@@ -875,6 +890,7 @@ def _write_group_sheet(
 
             # 駐車場（依頼文24）: 車通勤・出勤者のセルに枠/コインを追記
             text = _append_parking(text, parking_map, d_str, sid)
+            row_texts.append(text)
 
             cell = ws.cell(row=row, column=col, value=text)
             cell.font = body_font
@@ -895,6 +911,12 @@ def _write_group_sheet(
         total_cell.font = label_font
         total_cell.alignment = CENTER_ALIGN
         total_cell.border = THIN_BORDER
+
+        # 前半・後半の表では、その期間に何も入っていない職員の行を隠す（印刷に出さない）。
+        #   行そのものは消さずに「非表示」にする（このExcelを取り込み直すとき、
+        #   職員の行がそろっていないと受け付けないため）。
+        if hide_idle_rows and _is_idle_row(row_texts):
+            ws.row_dimensions[row].hidden = True
 
     # --- サマリー行（日付ごとの配置数。横＝日付に合わせて行として並べる）---
     summary_start_row = data_start_row + len(group_staff)
@@ -1499,8 +1521,11 @@ def export_pdf(
         for d in sel:
             txt, asgn = cell_text(sid, d)
             cells.append(txt)
-            if asgn not in (off_token, ""):
+            if asgn not in (off_token, "", "exec_off"):
                 work += 1
+        # その期間に何も入っていない職員の行は出さない（希望休だけの行は残す）
+        if _is_idle_row(cells):
+            continue
         staff_rows.append((_staff_name_label(s, is_cook), cells, str(work)))
 
     def has_warn(d_str, wtype):
@@ -1816,6 +1841,9 @@ def export_pdf_from_excel(file_bytes, group: str = "care", half: str = "first") 
             summary_rows.append((label, cells, [False] * len(cells)))
         else:
             work = str(ws.cell(row=r, column=total_col).value or "").strip() if total_col else ""
+            # その期間に何も入っていない職員の行は出さない（希望休だけの行は残す）
+            if _is_idle_row(cells):
+                continue
             staff_rows.append((label, cells, work))
 
     half_label = "後半" if half == "second" else "前半"
@@ -2187,7 +2215,7 @@ def export_excel_group_half(
         phone_duty_map=phone_duty_map, desk_slot_map=desk_slot_map,
         bath_map=bath_map, break_map=break_map, warnings_data=warnings_data, is_cook=is_cook,
         fit_one_page=True, parking_map=_build_parking_map(shifts_data),
-        title_override=title,
+        title_override=title, hide_idle_rows=True,
     )
     buf = BytesIO()
     wb.save(buf)

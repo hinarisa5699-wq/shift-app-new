@@ -3,7 +3,7 @@
 ユーザー依頼 2026-12-23:
   「印刷用（エクセル・PDF）で、その表の期間に1日も入っていない職員の行を出さないでほしい。見づらい」
   ・前半・後半それぞれで判定する
-  ・「希望休」だけが入っている行は残す
+  ・「希望休」だけが入っている行は残す → 2026-12-27「行にない人は印刷に乗らないようにして」で、希望休だけの行も出さないに変更
   ・画面の表示は今のまま
 """
 import io
@@ -63,8 +63,8 @@ def test_half_excel_hides_idle_rows(tmp_path, monkeypatch):
 
     res = client.get(f"/api/export/{gid}/excel?group=care&half=second")
     shown, hidden = _visible_names(res.data)
-    assert shown == ["後半希望休だけ"]   # 希望休だけの行は残す
-    assert sorted(hidden) == ["ずっと空き", "前半だけ勤務"]
+    assert shown == []   # 希望休だけの行も出さない（2026-12-27）
+    assert sorted(hidden) == ["ずっと空き", "前半だけ勤務", "後半希望休だけ"]
 
 
 def test_half_pdf_hides_idle_rows(tmp_path, monkeypatch):
@@ -74,7 +74,7 @@ def test_half_pdf_hides_idle_rows(tmp_path, monkeypatch):
     assert "ずっと空き" not in text and "後半希望休だけ" not in text
 
     text = _pdf_text(client.get(f"/api/export/{gid}/pdf?group=care&half=second").data)
-    assert "後半希望休だけ" in text
+    assert "後半希望休だけ" not in text   # 希望休だけの行も出さない（2026-12-27）
     assert "ずっと空き" not in text and "前半だけ勤務" not in text
 
 

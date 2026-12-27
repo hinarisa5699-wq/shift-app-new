@@ -610,14 +610,17 @@ def _assignment_label(code) -> str:
 
 
 # 印刷で「その期間に何も入っていない」とみなすセルの表示（2026-12-23 依頼）
-_IDLE_CELL_TEXTS = ("", "休")
+# 2026-12-27 依頼「行にない人は印刷に乗らないようにして」で「希望休」も空き扱いに変更
+#   （出勤が1日もなく希望休だけの人の行も出さない）
+_IDLE_CELL_TEXTS = ("", "休", "希望休")
 
 
 def _is_idle_row(texts) -> bool:
-    """その期間に勤務・希望休・予定が1つも無い行か（休みと空欄だけ）。
+    """その期間に勤務・予定が1つも無い行か（休み・希望休・空欄だけ）。
 
     ユーザー依頼 2026-12-23:「その表の期間に1日も入っていない職員の行は出さないで（見づらい）」。
-    「希望休」だけの行は残す（希望休を見たいので）。
+    ユーザー依頼 2026-12-27:「行にない人は印刷に乗らないようにして」
+      → 希望休だけで出勤のない行も出さない（12/23の「希望休だけの行は残す」から変更）。
     """
     return all((t or "").strip() in _IDLE_CELL_TEXTS for t in texts)
 
@@ -1552,7 +1555,7 @@ def export_pdf(
             cells.append(txt)
             if asgn not in (off_token, "", "exec_off"):
                 work += 1
-        # その期間に何も入っていない職員の行は出さない（希望休だけの行は残す）
+        # その期間に出勤のない職員の行は出さない（希望休だけの行も出さない 2026-12-27）
         if _is_idle_row(cells):
             continue
         staff_rows.append((_staff_name_label(s, is_cook), cells, str(work)))
@@ -1870,7 +1873,7 @@ def export_pdf_from_excel(file_bytes, group: str = "care", half: str = "first") 
             summary_rows.append((label, cells, [False] * len(cells)))
         else:
             work = str(ws.cell(row=r, column=total_col).value or "").strip() if total_col else ""
-            # その期間に何も入っていない職員の行は出さない（希望休だけの行は残す）
+            # その期間に出勤のない職員の行は出さない（希望休だけの行も出さない 2026-12-27）
             if _is_idle_row(cells):
                 continue
             staff_rows.append((label, cells, work))

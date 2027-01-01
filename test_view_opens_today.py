@@ -10,9 +10,14 @@
 閲覧画面は返ってきた年月を読み込み、その月が今日の月なら今日を含む週を開く
 （view.html の defaultWeekIndex）。だからここで月が正しければ今日の予定が出る。
 """
-from datetime import date
+from datetime import date, datetime
 
 from test_generate_endpoint import _make_app, _login
+
+
+def _today_jst():
+    import app as app_module
+    return app_module._now_jst().date()
 
 
 def _seed_months(flask_app, months):
@@ -56,7 +61,7 @@ def _shift_month(y, m, delta):
 def test_today_month_is_opened_when_it_has_shifts(tmp_path, monkeypatch):
     """今日の月と翌月の両方にシフトがあるなら、今日の月を開く。"""
     flask_app = _make_app(tmp_path, monkeypatch)
-    today = date.today()
+    today = _today_jst()
     nxt = _shift_month(today.year, today.month, 1)
     _seed_months(flask_app, [(today.year, today.month), nxt])
 
@@ -67,7 +72,7 @@ def test_today_month_is_opened_when_it_has_shifts(tmp_path, monkeypatch):
 def test_next_month_is_opened_when_today_has_no_shifts(tmp_path, monkeypatch):
     """今日の月がまだ作られていなければ、これから先でいちばん近い月を開く。"""
     flask_app = _make_app(tmp_path, monkeypatch)
-    today = date.today()
+    today = _today_jst()
     nxt = _shift_month(today.year, today.month, 1)
     after = _shift_month(today.year, today.month, 2)
     _seed_months(flask_app, [nxt, after])
@@ -78,7 +83,7 @@ def test_next_month_is_opened_when_today_has_no_shifts(tmp_path, monkeypatch):
 def test_newest_past_month_is_opened_when_nothing_ahead(tmp_path, monkeypatch):
     """過去の月しか無ければ、いちばん新しい月を開く（従来どおり）。"""
     flask_app = _make_app(tmp_path, monkeypatch)
-    today = date.today()
+    today = _today_jst()
     prev1 = _shift_month(today.year, today.month, -1)
     prev2 = _shift_month(today.year, today.month, -2)
     _seed_months(flask_app, [prev2, prev1])
@@ -95,7 +100,7 @@ def test_no_shifts_at_all_returns_none(tmp_path, monkeypatch):
 def test_month_list_still_contains_every_month(tmp_path, monkeypatch):
     """開く月を変えても、選べる月の一覧は今までどおり全部返す。"""
     flask_app = _make_app(tmp_path, monkeypatch)
-    today = date.today()
+    today = _today_jst()
     prev = _shift_month(today.year, today.month, -1)
     nxt = _shift_month(today.year, today.month, 1)
     _seed_months(flask_app, [prev, (today.year, today.month), nxt])
@@ -109,7 +114,7 @@ def test_view_page_opens_person_mode_for_a_staff_login(tmp_path, monkeypatch):
     """職員としてログインしたら、最初からその人のページが開くこと。"""
     monkeypatch.setenv("SHIFT_STAFF_PASSWORD", "staffpass")
     flask_app = _make_app(tmp_path, monkeypatch)
-    today = date.today()
+    today = _today_jst()
     _seed_months(flask_app, [(today.year, today.month)])
 
     from werkzeug.security import generate_password_hash
@@ -127,3 +132,28 @@ def test_view_page_opens_person_mode_for_a_staff_login(tmp_path, monkeypatch):
     html = client.get("/view").get_data(as_text=True)
     assert str(staff_id) in html          # その人のIDが埋め込まれている
     assert "mode: 'person'" in html       # 最初から本人のページで開く
+
+
+def test_new_year_morning_opens_january(tmp_path, monkeypatch):
+    """元日の朝（世界標準時ではまだ大晦日）でも1月を開くこと。
+
+    ユーザー指摘 2027-01-01:「2027年1月なのに表示が2026.12」。
+    """
+    import app as app_module
+
+    flask_app = _make_app(tmp_path, monkeypatch)
+    _seed_months(flask_app, [(2026, 12), (2027, 1)])
+
+    class _FakeDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            # 日本時間 2027-01-01 08:00 ＝ 世界標準時 2026-12-31 23:00
+            from datetime import timezone
+            utc = cls(2026, 12, 31, 23, 0, tzinfo=timezone.utc)
+            return utc.astimezone(tz) if tz else utc.replace(tzinfo=None)
+
+    client = _as_admin(flask_app)
+    monkeypatch.setattr(app_module, "datetime", _FakeDateTime)
+    assert _default_of(client) == {"year": 2027, "month": 1}
+    html = client.get("/view").get_data(as_text=True)
+    assert "year: 2027, month: 1," in html

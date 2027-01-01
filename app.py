@@ -2829,7 +2829,7 @@ def create_app():
         別アプリを作ってほしい」。同じデータベースを直接読むので常に最新が出る。
         生成・編集・設定への導線は一切置かない。
         """
-        today = date.today()
+        today = _now_jst().date()   # サーバーの時計は世界標準時のことがある（朝9時まで前日になる）
         return render_template(
             "view.html",
             default_year=today.year,
@@ -5425,7 +5425,9 @@ def create_app():
         #   1. 今日の月にシフトがあれば、その月
         #   2. 無ければ、これから先でいちばん近い月（来月のシフトだけある時期）
         #   3. それも無ければ、いちばん新しい月（過去しか無いとき）
-        today = date.today()
+        #   「今日」は日本時間で決める（2027-01-01 指摘「2027年1月なのに表示が2026.12」。
+        #   サーバーの時計が世界標準時だと、日本の朝9時までは前日＝前の月になる）。
+        today = _now_jst().date()
         current = (today.year, today.month)
         if current in months:
             default = current

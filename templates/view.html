@@ -631,7 +631,13 @@ initMyRequests();
 setMode('person');
 
 // 実際にシフトがある月を開く（今日の月に無ければ直近の月）
-(async () => {
+function dayKey() { return new Date().toDateString(); }
+let openedDay = dayKey();      // 「今日」として開いた日
+let openingToday = false;
+async function openToday() {
+    if (openingToday) return;
+    openingToday = true;
+    const day = dayKey();
     try {
         const r = await fetch('/api/shifts/available', { cache: 'no-store' });
         if (r.ok) {
@@ -642,11 +648,37 @@ setMode('person');
                 el('year').value = state.year;
                 el('month').value = state.month;
             }
+            state.weekPinned = false;      // 今日を含む週から出す
+            const was = new Date(openedDay), today = new Date(day);
+            if (was.getMonth() !== today.getMonth() || was.getFullYear() !== today.getFullYear()) {
+                // 月をまたいだら「希望を出す月」も新しい翌月に合わせる
+                const nx = new Date(today.getFullYear(), today.getMonth() + 1, 1);
+                reqMonthState.year = nx.getFullYear();
+                reqMonthState.month = nx.getMonth() + 1;
+            }
+            openedDay = day;
         }
-    } catch (e) { /* 取れなければ今日の月のまま */ }
+    } catch (e) { /* 取れなければ今の月のまま（次の更新でもう一度ためす） */ }
+    openingToday = false;
     await load();
-})();
-setInterval(load, 60000);   // 1分ごとに最新を取り込む
+}
+
+// アプリを開いたままにして日付が変わったら、今日の月・今日の週に切り替える。
+//   ユーザー指摘 2027-01-01:「開いたらその日になるはずなのに、表示が2026.12」。
+//   スマホは前の画面を残したまま再開するので、開き直しだけでは月が変わらない。
+//   予定を入力している途中（planEdit）は、入力が終わるまで切り替えない。
+function refreshView() {
+    if (dayKey() !== openedDay && !planEdit) return openToday();
+    return load();
+}
+openToday();
+setInterval(refreshView, 60000);   // 1分ごとに最新を取り込む
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && dayKey() !== openedDay) refreshView();
+});
+window.addEventListener('pageshow', e => {
+    if (e.persisted && dayKey() !== openedDay) refreshView();
+});
 
 /* --- スケジュールをこの画面から入れる（1日に何件でも） ---
    ユーザー依頼 2026-08:「スケジュールは追加機能もいれて手入力も可能にしたい。
